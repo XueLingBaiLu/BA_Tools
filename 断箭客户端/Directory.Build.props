@@ -1,0 +1,14 @@
+<Project>
+  <!-- 断箭服务端 · 重做（2026-11-27）· 共享构建口径 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>CS0618;NU1701</NoWarn>
+    <!-- 厂商 SDK 实物（只读引用，不复制进仓） -->
+    <GalaxySdk>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\参考件\GalaxyCore-master\Core'))</GalaxySdk>
+  </PropertyGroup>
+</Project>

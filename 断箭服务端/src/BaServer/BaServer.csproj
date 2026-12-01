@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>BaServer</AssemblyName>
+    <RootNamespace>BaServer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\BaProto\BaProto.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="GalaxyCoreServer"><HintPath>$(GalaxySdk)\Server\netstandard2.1\GalaxyCoreServer.dll</HintPath></Reference>
+    <Reference Include="GalaxyCoreCommon"><HintPath>$(GalaxySdk)\Server\netstandard2.1\GalaxyCoreCommon.dll</HintPath></Reference>
+    <Reference Include="protobuf-net"><HintPath>$(GalaxySdk)\Server\netstandard2.1\protobuf-net.dll</HintPath></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(GalaxySdk)\Server\netstandard2.1\Newtonsoft.Json.dll</HintPath></Reference>
+    <Reference Include="YamlDotNet"><HintPath>$(GalaxySdk)\Server\netstandard2.1\YamlDotNet.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
