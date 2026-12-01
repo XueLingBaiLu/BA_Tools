@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions
 set "HERE=%~dp0"
+set "DOTNET_BUNDLE_EXTRACT_BASE_DIR=%HERE%_gate_extract"
 set "GAME=%HERE%.."
 set "IP="
 set /p IP=Enter HOST LAN/virtual IP (Enter=config/default):
