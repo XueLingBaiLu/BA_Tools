@@ -1,0 +1,47 @@
+# ⛔ 依赖 / 环境不进库
+#   依赖用声明重建：pyproject.toml + uv.lock（uv sync --all-extras，见各仓 README）。
+#   实测 .venv 761 MB、其中 PySide6\Qt6WebEngineCore.dll 单个 194 MB ——
+#   GitHub 单文件上限 100 MB，误提交会直接把推送打回。
+**/.venv/
+**/node_modules/
+**/.uv/
+
+# 提取器里那份「内核副本」：真身是 断箭数据库编辑器/src/ba_mod_maker（junction 维护，
+# 2026-11-26 起 _ba/_kernel 只是拷贝）。⛔ 别让副本进库，否则两份源码分叉。
+**/_ba/_kernel/
+
+# 插件自带运行时池（_vendor/README.md：池子目前是空的，只有 README/矩阵进库）
+**/_vendor/native/*/*
+**/_vendor/pure/*/*
+!**/_vendor/native/*/README.md
+!**/_vendor/pure/*/README.md
+
+# 构建 / 缓存
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/build/
+**/dist/
+# .NET（服务端/客户端）构建输出
+**/bin/
+**/obj/
+**/*.egg-info/
+**/.tmp/
+
+# 运行期 / 生成物（丢了能重跑出来）
+**/var/
+**/logs/
+**/state/
+**/_jobs/
+**/_gate_extract/
+**/patches/
+**/*.patchdelta
+
+# 开发期探针的**数据产物**（脚本是源码、已进库；JSON 读数重跑就有）
+**/_probe/*.json
+
+# 打包产物走 publish-release，不进源码库
+**/*.zip
+**/*.exe

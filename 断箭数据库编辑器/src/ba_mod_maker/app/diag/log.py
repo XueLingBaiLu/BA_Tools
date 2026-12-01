@@ -328,9 +328,9 @@ def hide_child_consoles() -> None:
         kwargs['creationflags'] = flags | no_window
         return orig_init(self, *args, **kwargs)
 
-    patched._ba_noconsole = True  # type: ignore[attr-defined]
+    patched._ba_noconsole = True  # type: ignore[attr-defined]  # noqa: SLF001
     subprocess.Popen.__init__ = patched  # type: ignore[method-assign]
-    subprocess.Popen._ba_noconsole = True  # type: ignore[attr-defined]
+    subprocess.Popen._ba_noconsole = True  # type: ignore[attr-defined]  # noqa: SLF001
 
 
 def install_all() -> Path:
@@ -359,8 +359,58 @@ def _log_process_identity() -> None:
             if "Mandatory" in line or "强制" in line or "S-1-16" in line
         ]
         _logger.info("进程令牌: %s", " | ".join(keep) or "(没读到强制标签)")
-    except Exception:  # noqa: BLE001 - 诊断信息拿不到不该影响启动
+        level = process_integrity()
+        if level is not None:
+            _logger.info("进程完整性: %s", level)
+    except Exception:  # 诊断信息拿不到不该影响启动
         _logger.info("进程令牌: 读不到（whoami 失败）", exc_info=True)
+
+
+#: 强制完整性等级的 SID 尾号 -> 人话（`whoami /groups` 里那条 `S-1-16-<rid>`）。
+_INTEGRITY_NAMES = {
+    0x0000: "UNTRUSTED",
+    0x1000: "LOW",
+    0x2000: "MEDIUM",
+    0x3000: "HIGH",
+    0x4000: "SYSTEM",
+    0x5000: "PROTECTED",
+}
+
+#: 解析结果缓存（`whoami` 一次就够；读不到时**不缓存 None**，允许下次再试）。
+_integrity: str | None = None
+
+
+def process_integrity() -> str | None:
+    """本进程的 Windows 强制完整性等级：``"LOW"`` / ``"MEDIUM"`` / ``"HIGH"`` …；读不到 ``None``。
+
+    ❗ 为什么产品要知道这个（2026-12-01 实测）：**低完整性进程写不了中等完整性的目录**，
+    哪怕它在用户的普通账户下、哪怕 ACL 允许。实测现场：exe 放在一个带「低完整性」标签的
+    目录里（我们工作区从早期低完整性会话继承下来的），进程就是 LOW，于是「导出 BA_Mod.zip」
+    到 `<游戏根>/BA_Mod/` 会被 Windows 弹「你没有权限在此位置中保存文件」——
+    换成管理员运行也**没用**（那改的是账户特权，不是完整性标签）。
+    修法：对程序所在目录执行一次 ``icacls "<目录>" /setintegritylevel (OI)(CI)M``，
+    或把程序复制到普通目录（桌面）再运行。
+
+    只读、只跑一次（结果缓存）；`whoami` 失败返回 ``None``，⛔ 不抛。
+    """
+    global _integrity
+    if _integrity is not None:
+        return _integrity
+    try:
+        out = subprocess.run(["whoami", "/groups"], capture_output=True, timeout=15)
+        text = (out.stdout or b"").decode("mbcs", "replace")
+    except Exception:  # noqa: BLE001 - 诊断信息拿不到不该影响任何流程
+        return None
+    for line in text.splitlines():
+        if "S-1-16-" not in line:
+            continue
+        tail = line.rsplit("S-1-16-", 1)[1].strip()
+        token = tail.split()[0].strip(",") if tail.split() else ""
+        if not token.isdigit():
+            continue
+        _integrity = _INTEGRITY_NAMES.get(int(token), f"S-1-16-{token}")
+        return _integrity
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -397,6 +447,7 @@ __all__ = [
     "install_qt_message_handler",
     "log_dir",
     "log_path",
+    "process_integrity",
     "set_context",
     "setup_logging",
     "tail",

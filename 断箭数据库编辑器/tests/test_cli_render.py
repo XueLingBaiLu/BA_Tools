@@ -427,10 +427,10 @@ def test_parse_readings_never_invents_a_zero() -> None:
 
 
 def test_default_unity_is_the_same_one_vt_bake_uses() -> None:
-    """⛔ 不许有第二份「本机 Unity 在哪」—— 与 asset_kernel/vt_bake.py 同一个常量。"""
-    from ba_mod_maker.asset_kernel.vt_bake import DEFAULT_UNITY
+    """⛔ 不许有第二份「本机 Unity 在哪」—— 与 asset_kernel/vt_bake.py 同一个发现函数。"""
+    from ba_mod_maker.asset_kernel.vt_bake import unity_default
 
-    assert render._default_unity() == Path(DEFAULT_UNITY)
+    assert render._default_unity() == Path(unity_default())
 
 
 def test_standalone_main_is_the_same_command(capsys, tmp_path) -> None:

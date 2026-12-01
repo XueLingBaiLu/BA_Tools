@@ -45,6 +45,7 @@ from pathlib import Path
 VERSION = "1.0.0"
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "输出"
+#: 旧固定默认 —— 分发口径 2026-12-01 起降为**最后兜底**（发现走内核 Steam 自动发现）。
 DEFAULT_GAME = Path(r"D:\Steam\steamapps\common\broken_arrow")
 
 # Windows：界面是 提取器.cmd 用 pythonw.exe 起的 —— 那个进程**没有控制台**。此后再起一个
@@ -142,14 +143,15 @@ def anim_tangents_check(proj: Path, *, fix: bool = True, quiet: bool = False) ->
 
 
 def exported_project() -> Path | None:
-    """AssetRipper 导出的 Unity 工程（里面有真件 prefab + AnimationHub 的动画行为）。"""
+    """AssetRipper 导出的 Unity 工程（里面有真件 prefab + AnimationHub 的动画行为）。
+
+    分发口径 2026-12-01：⛔ 删掉开发机绝对路径默认与「工作区名字」启发式；
+    env BA_EXPORTED_PROJECT → HERE 上级的「参考件」glob（不限工作区名）→ None 走原降级。
+    """
     env = _env_path("BA_EXPORTED_PROJECT")
     cands = [env] if env else []
-    default = Path(r"D:\断箭模组制作\参考件\Broken Arrow Assets v1.2.2.1\ExportedProject")
-    cands.append(default)
-    if HERE.parent.name == '断箭模组制作':
-        for p in (HERE.parent / "参考件").glob("Broken Arrow Assets*/ExportedProject"):
-            cands.append(p)
+    for base in (HERE.parent, HERE.parent.parent):
+        cands.extend(sorted((base / "参考件").glob("Broken Arrow Assets*/ExportedProject")))
     for c in cands:
         if c and (c / "Assets" / "Resources_moved" / "ModelPrefabs").is_dir():
             if not _env_path('BA_NO_ANIM_FIX'):
@@ -180,19 +182,65 @@ def find_python(repo: Path | None) -> str:
 
 
 def find_blender() -> Path | None:
+    """Blender 定位（.blend 输出是外部依赖）：env BA_BLENDER → PATH → 注册表 →
+    Program Files 全版本 glob → 常见便携位 → Steam 库里的 Blender。找不到 None。"""
     env = _env_path("BA_BLENDER")
     if env and env.is_file():
         return env
-    for c in (Path(r"D:\Blender\blender.exe"), Path(r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe")):
+    cands: list[Path] = []
+    which = shutil.which("blender")
+    if which:
+        cands.append(Path(which))
+    if os.name == "nt":
+        import winreg  # noqa: PLC0415 -- 仅 Windows 需要
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\BlenderFoundation\Blender") as key:
+                    for i in range(winreg.QueryInfoKey(key)[0]):
+                        ver = winreg.EnumKey(key, i)
+                        with winreg.OpenKey(key, ver) as vkey:
+                            loc, _ = winreg.QueryValueEx(vkey, "InstallDir")
+                        if loc:
+                            cands.append(Path(str(loc)) / "blender.exe")
+            except OSError:
+                continue
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(var)
+        if not base:
+            continue
+        # ⚠ 通配符必须在 glob 的 pattern 里：py3.12 的 Path.glob 不解释基路径里的 *（实测踩过）。
+        for parent in (Path(base) / "Blender Foundation", Path(base) / "Programs"):
+            if parent.is_dir():
+                cands.extend(sorted(parent.glob("Blender */blender.exe"), reverse=True))
+    cands.append(Path(r"D:\Blender\blender.exe"))  # 常见便携位（旧默认，降为兜底）
+    try:
+        from ba_mod_maker.core.assets.game import steam_install_paths  # noqa: PLC0415 -- 发现单份在内核
+        for lib in steam_install_paths():
+            cands.append(lib / "steamapps" / "common" / "Blender" / "blender.exe")
+    except ImportError:
+        pass
+    for c in cands:
         if c.is_file():
             return c
     return None
 
 
 def game_root(arg: str | None) -> Path | None:
+    """游戏根：参数 → 内核发现单份（env BA_GAME/用户选择/Steam 注册表+库/固定兜底）。
+
+    ⛔ 不在这里写第二份 Steam 发现逻辑 —— 复用 ba_mod_maker.core.assets.game。
+    内核不在（纯源码无 venv 运行）才退 env BA_GAME + 旧固定默认。
+    """
     if arg:
         p = Path(arg)
         return p if (p / "BrokenArrow.exe").is_file() else None
+    try:
+        from ba_mod_maker.core.assets.game import find_game_root  # noqa: PLC0415 -- 发现单份在内核
+        root = find_game_root()
+        if root is not None and (root / "BrokenArrow.exe").is_file():
+            return root
+    except ImportError:
+        pass
     env = _env_path("BA_GAME")
     if env and (env / "BrokenArrow.exe").is_file():
         return env

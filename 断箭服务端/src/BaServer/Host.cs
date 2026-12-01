@@ -29,23 +29,41 @@ public sealed class Host : IIncomingMessage
     public int RoomPort = 30299;
     public int InstanceId = 1;
 
-    private readonly List<BaClient> _roster = new();
+    private readonly List<BaClient> _roster = new();          // room 角色 roster（lobby 用会话表）
     private readonly HashSet<int> _liveIds = new();
-    private readonly HashSet<int> _entered = new();
+    private readonly HashSet<int> _entered = new();           // room 角色 entered
     private int _nextFallbackId = 1;
-    private int _hostId;
-    private LobbyModel _lobby;
-    private BaInstance _instance;
+    private int _hostId;                                      // room 角色 host
+    private BaInstance _instance;                             // room 角色实例
     public RoomNS.RoomController Room;
-    public IReadOnlyList<BaClient> Roster => _roster;
-    public int HostId => _hostId;
-    public LobbyModel Lobby => _lobby;
+    private DateTime _matchStamp = DateTime.MinValue;         // match.bin 时间戳：变了=新一局
+    // ★ 2026-12-01 多厅：lobby 角色＝会话表（instId→会话）；create hail 开新会话、join hail 按 InstanceId 进。
+    public readonly Dictionary<int, LobbySession> Sessions = new();
+    private readonly Dictionary<int, LobbySession> _sessionOf = new();   // lobby：clientId→会话
+    public IReadOnlyList<BaClient> Roster => Role == "room" ? _roster : AllLobbyClients();
+    public int HostId => Role == "room" ? _hostId : (Sessions.Count > 0 ? Sessions.Values.First().HostId : 0);
+    public LobbyModel Lobby => Sessions.Count > 0 ? Sessions.Values.First().Lobby : null;
+    public LobbySession SessionOf(int clientId) => _sessionOf.TryGetValue(clientId, out var s) ? s : null;
+    public LobbyModel LobbyFor(int clientId) => SessionOf(clientId)?.Lobby;
+    public List<BaClient> AllLobbyClients()
+    {
+        var l = new List<BaClient>();
+        foreach (var s in Sessions.Values) l.AddRange(s.Roster);
+        return l;
+    }
     public readonly List<BaBot> Bots = new();
     private int _nextBotId = 1001;
     public int NextBotId() => _nextBotId++;
-    public byte LobbyTypeByte => _roster.Count > 0 ? _roster[0].LobbyTypeByte : (byte)LobbyType.Skirmish;
+    public byte LobbyTypeByte => Role == "room"
+        ? (_roster.Count > 0 ? _roster[0].LobbyTypeByte : (byte)LobbyType.Skirmish)
+        : (AllLobbyClients().FirstOrDefault()?.LobbyTypeByte ?? (byte)LobbyType.Skirmish);
     public int LobbyTimerMinutes;
-    public BaClient FindClient(int id) => _roster.Find(c => c.Id == id);
+    public BaClient FindClient(int id)
+    {
+        if (Role == "room") return _roster.Find(c => c.Id == id);
+        foreach (var s in Sessions.Values) { var c = s.Roster.Find(x => x.Id == id); if (c != null) return c; }
+        return null;
+    }
 
     // hybrid：读 gate 写的 token→官方昵称 表（auth-name.json）。无→null。
     private static string ReadAuthName(string token)
@@ -77,33 +95,51 @@ public sealed class Host : IIncomingMessage
 
     public static string StateDir()
     {
-        string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        string d = Path.Combine(root, "state");
+        // 2026-12-01：state 默认落 exe 旁——旧 5 级上溯启发式在浅 release 目录落到 D:\，
+        // CreateDirectory 被拒 ⇒ auth-map/match.bin 全废 ⇒ 建房转圈（15:13 局实测）。
+        // env BA_STATE_DIR 可覆盖；lobby/room/gate 同目录自然共享同一 state。
+        string ov = Environment.GetEnvironmentVariable("BA_STATE_DIR");
+        string d = string.IsNullOrEmpty(ov) ? Path.Combine(AppContext.BaseDirectory, "state") : ov;
         Directory.CreateDirectory(d);
         return d;
     }
 
+    // 会话状态同步：每会话实例的 CustomData 用本会���绝对视图（加入时刻按客户端视角覆盖）。
     public void RebuildLobby()
     {
-        if (_lobby == null || _instance == null) return;
-        _lobby.StampAllowedCountries();
-        _instance.CustomDataBytes = _lobby.State.Serialize();
+        foreach (var s in Sessions.Values) SyncSession(s);
     }
 
-    public void BroadcastLobby(byte code, byte[] data)
+    public void SyncSession(LobbySession s)
     {
-        foreach (var c in _roster) c.SendMessage(code, data, GalaxyDeliveryType.reliableOrdered);
+        if (s?.Instance == null) return;
+        s.Lobby.StampAllowedCountries();
+        s.Instance.CustomDataBytes = s.Lobby.State.Serialize();
     }
 
-    public void Send150ToAll()
+    // 出站广播：逐客户端按视角翻译（22/24/21/205 的队字节）。
+    public void BroadcastLobby(byte code, byte[] data) => BroadcastLobby(null, code, data);
+
+    public void BroadcastLobby(LobbySession s, byte code, byte[] data)
     {
-        if (_instance == null) return;
-        foreach (var c in _roster)
+        var targets = s != null ? s.Roster : AllLobbyClients();
+        foreach (var c in targets) c.SendMessage(code, data, GalaxyDeliveryType.reliableOrdered);
+    }
+
+    public void Send150ToAll() => Send150ToAll(null);
+
+    public void Send150ToAll(LobbySession only)
+    {
+        foreach (var s in Sessions.Values)
         {
-            byte[] b = RoomCreationBytes(RoomHostFor(c), RoomPort, 0, _instance.Id);
-            c.SendMessage(MsgCodes.RoomCreation, b, GalaxyDeliveryType.reliableOrdered);
+            if (only != null && s != only) continue;
+            foreach (var c in s.Roster)
+            {
+                byte[] b = RoomCreationBytes(RoomHostFor(c), RoomPort, 0, s.InstanceId);
+                c.SendMessage(MsgCodes.RoomCreation, b, GalaxyDeliveryType.reliableOrdered);
+            }
         }
-        Diag.Tx("-> 150 RoomCreation to " + _roster.Count + " client(s) (Launching, per-client host)");
+        Diag.Tx("-> 150 RoomCreation to session clients");
     }
 
     // 本机回环客户端→127.0.0.1（Porthole 不支持自己连自己的虚拟IP/hairpin）；外部→RoomHost。
@@ -115,37 +151,62 @@ public sealed class Host : IIncomingMessage
 
     public void RemoveClient(BaClient c)
     {
+        if (Role == "lobby") { RemoveFromSession(c); return; }
         try { _instance?.RemoveClient(c); } catch (Exception ex) { Diag.Warn("RemoveClient: " + ex.Message); }
         _roster.Remove(c);
         _entered.Remove(c.Id);
         _liveIds.Remove(c.Id);
-        _lobby?.RemoveHuman(c.Id);
         if (_hostId == c.Id)
         {
             _hostId = _roster.Count > 0 ? _roster[0].Id : 0;
-            if (_hostId != 0) _lobby?.SetHost(_hostId, _roster[0].Name);
         }
         RebuildLobby();
     }
 
-    // 对局交接：lobby 落盘 → room 读（跨进程唯一口径）
-    public void WriteMatchFile()
+    // lobby：从所在会话摘除；会话空 → 实例 Sleep＋会话销毁。
+    private void RemoveFromSession(BaClient c)
+    {
+        if (!_sessionOf.Remove(c.Id, out var s)) { _liveIds.Remove(c.Id); return; }
+        try { s.Instance?.RemoveClient(c); } catch (Exception ex) { Diag.Warn("session RemoveClient: " + ex.Message); }
+        s.Roster.Remove(c);
+        s.Lobby.RemoveHuman(c.Id);
+        _entered.Remove(c.Id);
+        _liveIds.Remove(c.Id);
+        if (s.HostId == c.Id)
+        {
+            s.HostId = s.Roster.Count > 0 ? s.Roster[0].Id : 0;
+            if (s.HostId != 0) s.Lobby.SetHost(s.HostId, s.Roster[0].Name);
+        }
+        if (s.Roster.Count == 0)
+        {
+            try { s.Instance?.Sleep(); } catch (Exception ex) { Diag.Warn("session sleep: " + ex.Message); }
+            Sessions.Remove(s.InstanceId);
+            Diag.Info("session " + s.InstanceId + " empty -> discarded");
+        }
+        else SyncSession(s);
+    }
+
+    // 对局交接：lobby 落盘 → room 读（跨进程唯一口径；多厅同时开战时 match.bin 为最后发起者，room 单局限制）。
+    public void WriteMatchFile() => WriteMatchFile(null);
+
+    public void WriteMatchFile(LobbySession only)
     {
         try
         {
+            var s = only ?? (Sessions.Count > 0 ? Sessions.Values.First() : null);
+            if (s == null) return;
             var mt = new MatchTransfer
             {
-                ScenarioMeta = _lobby?.State?.ScenarioMeta?.Serialize(),
-                Map = _lobby?.State?.Options?.Map?.Serialize(),
-                LobbyType = LobbyTypeByte,
+                ScenarioMeta = s.Lobby?.State?.ScenarioMeta?.Serialize(),
+                Map = s.Lobby?.State?.Options?.Map?.Serialize(),
+                LobbyType = s.Roster.Count > 0 ? s.Roster[0].LobbyTypeByte : LobbyTypeByte,
                 LobbyTimerMinutes = LobbyTimerMinutes,
             };
-            foreach (var c in _roster)
+            foreach (var c in s.Roster)
             {
                 // ★ 观察者转队（客户端硬闸，A 级）：SpectatorPanel.Initialize(ISIL120) 与
                 //   NetworkCameraService.IsCameraAvailable 都要求本机 TeamSide==Spectators(100) 才启用观战 UI/相机；
                 //   NotDefined(255)=候补席（官方 22 处理器语义）≠观察者。SpectatorMode≠NotDefined ⇒ 交接进 Spectators 队。
-                //   官方主机构建房间的代码不在客户端 dump（服务器侧），转换点落 match 交接＝服务端裁决（推断口径，真机验）。
                 bool spectating = c.SpectatorMode != TeamSide.NotDefined;
                 int team = spectating ? (int)TeamSide.Spectators : (int)c.Team;
                 if (spectating) Diag.Info("match handoff: client=" + c.Id + " spectating(mode=" + (int)c.SpectatorMode + ") team " + c.Team + " -> Spectators");
@@ -172,6 +233,16 @@ public sealed class Host : IIncomingMessage
             return ProtoBuf.Serializer.Deserialize<MatchTransfer>(ms);
         }
         catch (Exception ex) { Diag.Warn("ReadMatchFile: " + ex.Message); return null; }
+    }
+
+    private static DateTime MatchFileStamp()
+    {
+        try
+        {
+            string path = Path.Combine(StateDir(), "match.bin");
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+        }
+        catch { return DateTime.MinValue; }
     }
 
     public void Start()
@@ -270,77 +341,131 @@ public sealed class Host : IIncomingMessage
         Diag.Info("roster: " + _roster.Count + " client(s), host=" + _hostId);
     }
 
+    // ★ 多厅：create hail（CreationData）→ 开新会话；join hail（JoinData.InstanceId）→ 进对应会话。
+    //   2026-12-01 真机：A 已建房时 B 点创建被塞进 A 厅（旧实现单实例），官方样本即 B 自建厅。
     private void EnterLobby(BaClient c)
     {
-        Register(c);
-        if (_lobby == null)
+        LobbySession s = null;
+        int joinId = 0;
+        try
         {
-            _lobby = LobbyModel.Build(_hostId, c.Name, c.LobbyName ?? "local lobby",
-                (LobbyType)c.LobbyTypeByte);
+            var auth = c.Hail != null ? BaseMessage.Deserialize<ServerAuthMessage>(c.Hail) : null;
+            joinId = auth?.JoinData?.InstanceId ?? 0;
         }
+        catch (Exception ex) { Diag.Warn("hail decode (session): " + ex.Message); }
+        if (joinId > 0 && Sessions.TryGetValue(joinId, out var js)) s = js;
+        if (s == null)
+        {
+            s = NewSession(c);
+            Diag.Info("lobby: new session inst=" + s.InstanceId + " name=" + s.Lobby.State.Name);
+        }
+        else
+        {
+            s.Roster.Add(c);
+            Diag.Info("lobby: join session inst=" + s.InstanceId + " roster=" + s.Roster.Count);
+        }
+        _sessionOf[c.Id] = s;
         // 1v1 默认：首个真人 Alpha，第二个真人 Bravo（否则同队无法互相对战，2026-11-30 两机实测）
-        var want = _roster.Count > 1 ? TeamSide.Bravo : TeamSide.Alpha;
-        var seat = _lobby.MoveHuman(c.Id, c.Name, want, 0);
+        var want = s.Roster.Count > 1 ? TeamSide.Bravo : TeamSide.Alpha;
+        var seat = s.Lobby.MoveHuman(c.Id, c.Name, want, 0);
         c.Team = seat.team; c.Slot = seat.slot;
         // 官方口径：房主默认就绪（房主只有开始按钮），客人手动准备（20:3x 用户点名A房主无法准备）
-        c.Ready = c.Id == _hostId;
-        _lobby.SetReady(c.Id, (byte)(c.Ready ? ClientLobbyStatus.Ready : ClientLobbyStatus.NotReady));
+        c.Ready = c.Id == s.HostId;
+        s.Lobby.SetReady(c.Id, (byte)(c.Ready ? ClientLobbyStatus.Ready : ClientLobbyStatus.NotReady));
+        SyncSession(s);
 
-        byte[] custom = _lobby.State.Serialize();
-        if (_instance == null)
-        {
-            _instance = new BaInstance
-            {
-                Role = Role,
-                Name = "Lobby",
-                Id = InstanceId,
-                Type = 11,                    // 官方抓包：大厅 202 f6=11
-                MaxClients = 16,
-                AutoUpdateClientsInfo = true,
-                AutoChangeOwner = true,
-                AutoClose = true,
-                Visible = false,
-                CustomDataBytes = custom,
-            };
-            GalaxyCore.Instances.Create(_instance);   // 注册＋初始化（AutoClose 才生效）
-        }
-        // 客户端大厅按本地队伍翻转友敌标签（A/B字母固定），⛔ 不交换队伍（交换=双重翻转）。
-        _instance.CustomDataBytes = custom;
-        _instance.Owner = _hostId;            // ★ 必须在 AddClient 之前（AddClient 立即触发 202）
-        _instance.AddClient(c);
-        Diag.Info("lobby join: id=" + c.Id + " seat=" + c.Team + "[" + c.Slot + "] ip=" + c.IP + " 202len=" + custom.Length + " instId=" + _instance.Id);
+        // ★ 绝对座位（用户 2026-12-01 裁定：官方就是绝对座位）——202/27 一律绝对视图，不做视角交换。
+        s.Instance.CustomDataBytes = s.Lobby.State.Serialize();
+        s.Instance.Owner = s.HostId;            // ★ 必须在 AddClient 之前
+        s.Instance.AddClient(c);
+        Diag.Info("lobby join: id=" + c.Id + " seat=" + c.Team + "[" + c.Slot + "] ip=" + c.IP
+            + " view=abs instId=" + s.InstanceId);
 
-        // 27 = 当前状态那份 Options（⛔ 发默认份会把客户端 State.Options 覆盖回 Custom）
-        byte[] o27 = _lobby.State.Options.Serialize();
+        // 27 = 当前状态那份 Options（绝对视图；⛔ 发默认份会把客户端 State.Options 覆盖回 Custom）
+        byte[] o27 = s.Lobby.State.Options.Serialize();
         c.SendMessage(MsgCodes.LobbyOptions, o27, GalaxyDeliveryType.reliableOrdered);
-        Diag.Tx("-> 27 LobbyOptions len=" + o27.Length + " lobbyType=" + _lobby.State.Options.LobbyType);
+        Diag.Tx("-> 27 LobbyOptions len=" + o27.Length + " lobbyType=" + s.Lobby.State.Options.LobbyType);
+
+        // ★ 2026-12-01 真机 B 机国家面板反：202 的 Teams/AllowedCountries 是 map，客户端按枚举顺序配对
+        //   会把两队国家错行；主机在线时靠 21（带显式 TeamSide）校正，但后进客户端收不到历史 21。
+        //   ⇒ 新客进厅补发两只队的当前国家 21（绝对值，不带视角），让面板走 21 校正路径。
+        SendCountriesTo(c, s);
 
         // 150 = RoomCreation：真实触发 = 房主 152(Launching)（LobbyCommands）；
         //   BA_LOBBY_AUTO150=1 仅供探针（进厅即发）。
         if (Environment.GetEnvironmentVariable("BA_LOBBY_AUTO150") == "1")
         {
-            byte[] b150 = RoomCreationBytes(RoomHostFor(c), RoomPort, 0, _instance.Id);
+            byte[] b150 = RoomCreationBytes(RoomHostFor(c), RoomPort, 0, s.InstanceId);
             c.SendMessage(MsgCodes.RoomCreation, b150, GalaxyDeliveryType.reliableOrdered);
             Diag.Tx("-> 150 RoomCreation (auto) len=" + b150.Length + " hex=" + Diag.Hex(b150));
         }
     }
 
+    // 给单个客户端补发两只队的当前国家（21，显式 TeamSide，绝对值）。只补非 Random 的队。
+    private static void SendCountriesTo(BaClient c, LobbySession s)
+    {
+        var opts = s?.Lobby?.State?.Options;
+        if (opts?.AllowedCountries == null) return;
+        foreach (var team in new[] { TeamSide.Alpha, TeamSide.Bravo })
+        {
+            if (!opts.AllowedCountries.TryGetValue(team, out var pool) || pool == null || pool.Length == 0) continue;
+            if (pool[0] == Country.Random) continue;
+            var msg = new LobbyTeamCountriesFilter { TeamSide = team, Countries = new[] { pool[0] } };
+            var bytes = msg.Serialize();
+            c.SendMessage(MsgCodes.LobbyChangeTeamCountriesFilter, bytes, GalaxyDeliveryType.reliableOrdered);
+            Diag.Tx("-> 21 LobbyTeamCountriesFilter team=" + team + " country=" + pool[0] + " (join sync)");
+        }
+    }
+
+    private LobbySession NewSession(BaClient c)
+    {
+        int id = InstanceId;
+        InstanceId++;
+        var s = new LobbySession
+        {
+            Lobby = LobbyModel.Build(c.Id, c.Name, c.LobbyName ?? "local lobby", (LobbyType)c.LobbyTypeByte),
+            HostId = c.Id,
+        };
+        s.Roster.Add(c);
+        s.Instance = new BaInstance
+        {
+            Role = Role,
+            Name = "Lobby",
+            Id = id,
+            Type = 11,                    // 官方抓包：大厅 202 f6=11
+            MaxClients = 16,
+            AutoUpdateClientsInfo = true,
+            AutoChangeOwner = true,
+            AutoClose = true,
+            Visible = false,
+            CustomDataBytes = s.Lobby.State.Serialize(),
+        };
+        GalaxyCore.Instances.Create(s.Instance);   // 注册＋初始化（AutoClose 才生效）
+        Sessions[id] = s;
+        return s;
+    }
+
     private void EnterRoom(BaClient c)
     {
         if (Room == null) Room = new RoomNS.RoomController(this);   // ★ 必须在座位交接之前
-        // 首个客户端：读 lobby 落盘的对局交接（场景/地图/房型/座位/AI）
-        if (_roster.Count == 0)
+        // ★ 2026-12-01 单人+AI 第二局遮罩不撤：上一局的人还在 roster 时，room 不重建、phase/_battleSwitched
+        //   还是上一局的 ⇒ 154 被 `!_battleSwitched` 挡掉、永远不发 152=1。改：match.bin 时间戳一变就重开一局。
+        DateTime stamp = MatchFileStamp();
+        bool newMatch = stamp != _matchStamp;
+        if (newMatch) _matchStamp = stamp;
+        if (_roster.Count == 0 || newMatch)
         {
             var mt = ReadMatchFile();
             if (mt != null)
             {
+                if (newMatch && _instance != null) Room?.NewMatch();   // 第二局起：清 phase/_battleSwitched/_loaded1
                 ScenarioMeta meta = mt.ScenarioMeta != null ? BaseMessage.Deserialize<ScenarioMeta>(mt.ScenarioMeta) : null;
                 Map map = mt.Map != null ? BaseMessage.Deserialize<Map>(mt.Map) : null;
                 var seats = new Dictionary<int, (TeamSide team, int slot, ClientShortDeck deck, TeamSide spec)>();
                 foreach (var p in mt.Players)
                     seats[p.Id] = ((TeamSide)p.Team, p.Slot, p.Deck != null ? BaseMessage.Deserialize<ClientShortDeck>(p.Deck) : null, (TeamSide)p.SpectatorMode);
                 Room?.SetMatchData(meta, map, (LobbyType)mt.LobbyType, seats, mt.Bots, mt.LobbyTimerMinutes);
-                Diag.Info("room: match file loaded players=" + mt.Players.Count + " bots=" + mt.Bots.Count + " type=" + mt.LobbyType);
+                Diag.Info("room: match file loaded players=" + mt.Players.Count + " bots=" + mt.Bots.Count + " type=" + mt.LobbyType + " newMatch=" + newMatch);
             }
         }
         if (Room != null && Room.Seats.TryGetValue(c.Id, out var seat))
@@ -440,29 +565,14 @@ public sealed class Host : IIncomingMessage
 
     public void OnClientGone(BaClient c)
     {
+        if (Role == "lobby") { RemoveFromSession(c); return; }
         _liveIds.Remove(c.Id);
         _roster.Remove(c);
         _entered.Remove(c.Id);
-        _lobby?.RemoveHuman(c.Id);
         if (_hostId == c.Id)
-        {
             _hostId = _roster.Count > 0 ? _roster[0].Id : 0;
-            if (_hostId != 0) _lobby?.SetHost(_hostId, _roster[0].Name);
-        }
         Diag.Info("roster after leave: " + _roster.Count + " host=" + _hostId);
         if (Role == "room") { Room?.OnClientGone(); if (_roster.Count == 0) _instance = null; return; }
-        if (_roster.Count == 0)
-        {
-            // 房空 ⇒ 丢状态丢实例（下一个客户端必须拿全新实例，否则转圈不回 199）
-            try { _instance?.Sleep(); } catch (Exception ex) { Diag.Warn("instance sleep: " + ex.Message); }
-            _instance = null;
-            _lobby = null;
-            Diag.Info("roster empty -> state discarded");
-        }
-        else if (_instance != null)
-        {
-            _instance.CustomDataBytes = _lobby.State.Serialize();
-        }
     }
 
     public void OnClientEntered(BaseClient bc) => Diag.Info("enter confirmed (199): client=" + bc.Id);
@@ -478,7 +588,7 @@ public sealed class Host : IIncomingMessage
     {
         Diag.Rx("<- inst code=" + code + " len=" + (data?.Length ?? 0) + " hex=" + Diag.Hex(data, 256) + " from=" + client.Id);
         if (Role == "room") { Room?.OnMessage(code, data, client); return; }
-        if (_lobby != null) LobbyCommands.Handle(this, code, data, client);
+        LobbyCommands.Handle(this, code, data, client);
     }
 
     // 帧线程（BaInstance.Update）

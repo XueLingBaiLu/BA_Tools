@@ -25,16 +25,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QVBoxLayout,
 )
 
+from ba_mod_maker.app import diag
 from ba_mod_maker.app.theme.fonts import data_font, ui_font
 from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.core.asset import dllpatch
@@ -85,6 +90,26 @@ class DllPatchDialog(QDialog):
         why.setFont(ui_font(TOKENS.typography.size_sm))
         layout.addWidget(why)
 
+        # 游戏目录：自动发现（Steam 注册表/库）＋手动选择（持久化，全产品共用）。
+        root_label = QLabel("游戏目录")
+        root_label.setFont(ui_font(TOKENS.typography.size_sm, bold=True))
+        layout.addWidget(root_label)
+        self._root_edit = QLineEdit(str(self._root or ""))
+        self._root_edit.setFont(data_font(TOKENS.typography.size_sm))
+        self._root_edit.setReadOnly(True)
+        pick = QPushButton("选择…")
+        pick.setCursor(Qt.PointingHandCursor)
+        pick.clicked.connect(self._pick_game_root)
+        auto = QPushButton("自动探测")
+        auto.setCursor(Qt.PointingHandCursor)
+        auto.setToolTip("清除手动选择，按 Steam 注册表 / libraryfolders.vdf 重新发现")
+        auto.clicked.connect(self._auto_game_root)
+        root_row = QHBoxLayout()
+        root_row.addWidget(self._root_edit, 1)
+        root_row.addWidget(pick)
+        root_row.addWidget(auto)
+        layout.addLayout(root_row)
+
         self._status = QLabel()
         self._status.setWordWrap(True)
         self._status.setFont(data_font(TOKENS.typography.size_sm))
@@ -122,9 +147,11 @@ class DllPatchDialog(QDialog):
 
     def refresh(self) -> None:
         """重读状态并刷新按钮可用性。**每次都从磁盘现读**，不缓存。"""
+        self._root_edit.setText(str(self._root or ""))
         if self._root is None:
             self._status.setText("找不到游戏目录。")
-            self._note.setText("请先确认游戏装在哪里；或设置环境变量 BA_MOD_MAKER_GAME。")
+            self._note.setText(
+                "点「选择…」指到游戏安装目录（会记住）；或设环境变量 BA_MOD_MAKER_GAME / BA_GAME。")
             self._apply_btn.setEnabled(False)
             self._restore_btn.setEnabled(False)
             self._verify_btn.setEnabled(False)
@@ -139,6 +166,27 @@ class DllPatchDialog(QDialog):
         self._apply_btn.setEnabled(st.can_apply)
         self._restore_btn.setEnabled(st.can_restore)
         self._verify_btn.setEnabled(st.has_backup)
+
+    def _pick_game_root(self) -> None:
+        """手动选游戏目录（持久化到用户配置，全产品共用这一份选择）。"""
+        start = str(self._root) if self._root else ""
+        chosen = QFileDialog.getExistingDirectory(
+            self, "选游戏安装目录（含 BrokenArrow.exe）", start)
+        if not chosen:
+            return
+        path = Path(chosen)
+        if not game_mod.is_game_root_for_db(path):
+            self._note.setText(f"这不像游戏目录（缺 BrokenArrow_Data/data.unity3d）：{path}")
+            return
+        game_mod.set_user_game_root(path)
+        self._root = path
+        self.refresh()
+
+    def _auto_game_root(self) -> None:
+        """清除手动选择，回到自动发现（Steam 注册表 / libraryfolders.vdf / 固定兜底）。"""
+        game_mod.set_user_game_root(None)
+        self._root = game_mod.find_game_root_for_db()
+        self.refresh()
 
     def _set_redline(self, text: str | None) -> None:
         """把联机红线画出来 / 收起来。
@@ -180,7 +228,17 @@ class DllPatchDialog(QDialog):
     def _oserror_text(exc: OSError) -> str:
         msg = f"读写游戏目录失败：{exc}"
         if getattr(exc, "errno", None) == 13:
-            msg += chr(10) + dllpatch.WRITE_PERMISSION_HINT
+            if diag.process_integrity() == "LOW":
+                # ★ 2026-12-01 实测：低完整性进程写不了中等完整性目录，
+                #   **管理员运行也越不过**（那是目录的完整性标签，不是账户特权）。
+                #   ⛔ 别再把这条 13 一律引到 WRITE_PERMISSION_HINT。
+                msg += (
+                    chr(10) + "本程序跑在低完整性（Low IL）会话里 —— 对程序所在目录执行一次："
+                    + chr(10) + 'icacls "<程序所在目录>" /setintegritylevel (OI)(CI)M'
+                    + chr(10) + "或把程序复制到普通目录（桌面）再运行。"
+                )
+            else:
+                msg += chr(10) + dllpatch.WRITE_PERMISSION_HINT
         return msg
 
 

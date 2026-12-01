@@ -63,6 +63,14 @@ public static class ProbeSpec
     private static byte[] HailJoin(string token, int inst)
         => new ServerAuthMessage { Token = token, JoinData = new JoinMessage { InstanceId = inst }, AppVersion = "spec-0.1" }.Serialize();
 
+    private static TeamSide? TeamOf(LobbyState ls, int id)
+    {
+        if (ls?.Teams == null) return null;
+        foreach (var kv in ls.Teams)
+            if (kv.Value?.Clients != null && kv.Value.Clients.ContainsKey(id)) return kv.Key;
+        return null;
+    }
+
     public static int Run(string host, int lobbyPort, int roomPort, string appId, int timeoutMs = 40000)
     {
         int fail = 0;
@@ -79,6 +87,12 @@ public static class ProbeSpec
         bool hr202 = false, gr202 = false, hostSeatOk = false, guestBenchOk = false, guestSpecModeOk = false, guestSpecTeamOk = false;
         bool h154sent = false, got1521 = false, got202b = false;
         Peer hr = null, gr = null;
+        // ★ 2026-12-01：视角归一＋多厅判据
+        var s2 = new Peer(appId, "spec-owner-2-token");
+        bool s2Dialed = false, s2_202 = false, s2ViewAlpha = false, httpChecked = false;
+        bool hOwnAlpha = false, gOwnBravo = false, gHostAlpha = false;
+        int hInst = 0, s2Inst = 0, httpCount = 0;
+        LobbyOptions h27 = null, g27 = null;
 
         // 16 payload = BitGalaxy int cid + int side（正控：与 04_25 抓包 125b040065000000 同形）
         byte[] b16;
@@ -93,9 +107,9 @@ public static class ProbeSpec
             // ── 大厅阶段 ──
             if (!lobbyDone)
             {
-                if (h202 && g.Conn == null)
+                if (hInst > 0 && g.Conn == null)
                 {
-                    g.Connect(host, lobbyPort, Hail(g.Token, "spec lobby"));
+                    g.Connect(host, lobbyPort, HailJoin(g.Token, hInst));
                     Diag.Info("spec: guest dialing (host seated first)");
                 }
                 foreach (var p in new[] { h, g })
@@ -116,6 +130,52 @@ public static class ProbeSpec
                     h.Game(MsgCodes.LobbyClientSpectatorMode, b16);
                     h16sent = true;
                     Diag.Info("spec: host sent 16 cid=" + g.Id + " side=101 (Neutral)");
+                }
+                if (g202 && !s2Dialed)
+                {
+                    s2.Connect(host, lobbyPort, Hail(s2.Token, "spec lobby 2"));
+                    s2Dialed = true;
+                    Diag.Info("spec: second CREATOR dialing (must get separate instance)");
+                }
+                if (s2.Conn != null && s2.Conn.Status == NetConnectionStatus.Connected && !s2.Sent5)
+                { s2.Send((byte)InternalMessageCodes.ClientConnectConfirm, 0, Array.Empty<byte>()); s2.Sent5 = true; }
+                if (s2.Client != null)
+                {
+                    NetIncomingMessage im2;
+                    while ((im2 = s2.Client.ReadMessage()) != null)
+                    {
+                        if (im2.MessageType == NetIncomingMessageType.Data)
+                        {
+                            byte[] all2 = im2.ReadBytes(im2.LengthBytes);
+                            if (all2.Length >= 4 && all2[0] == (byte)InternalMessageCodes.enterInInstance)
+                            {
+                                var pay2 = new byte[Math.Min(all2[2] | (all2[3] << 8), Math.Max(0, all2.Length - 4))];
+                                Array.Copy(all2, 4, pay2, 0, pay2.Length);
+                                var c2 = BaseMessage.Deserialize<MessEnterInstanceConfirm>(pay2);
+                                if (c2?.InstanceInfo != null)
+                                {
+                                    s2_202 = true; s2Inst = c2.InstanceInfo.Id;
+                                    var ls2 = BaseMessage.Deserialize<LobbyState>(c2.InstanceInfo.CustomData);
+                                    if (TeamOf(ls2, s2.Id) == TeamSide.Alpha) s2ViewAlpha = true;
+                                }
+                            }
+                        }
+                        s2.Client.Recycle(im2);
+                    }
+                }
+                if (s2_202 && !httpChecked)
+                {
+                    httpChecked = true;
+                    try
+                    {
+                        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+                        string j = http.GetStringAsync("http://127.0.0.1:5001/lobby-status").GetAwaiter().GetResult();
+                        using var doc = System.Text.Json.JsonDocument.Parse(j);
+                        if (doc.RootElement.TryGetProperty("s", out var sarr)) httpCount = sarr.GetArrayLength();
+                    }
+                    catch { }
+                    Diag.Info("spec: multi-lobby sessions=" + httpCount + " s2Inst=" + s2Inst + " hInst=" + hInst);
+                    try { s2.Client.Disconnect("spec s2 done"); } catch { }
                 }
                 if (h16echo && g16echo && !h152sent)
                 {
@@ -180,12 +240,31 @@ public static class ProbeSpec
                             if (!isRoom)
                             {
                                 if (ic == (byte)InternalMessageCodes.enterInInstance)
-                                { if (isHost) h202 = true; else g202 = true; }
+                                {
+                                    var conf = BaseMessage.Deserialize<MessEnterInstanceConfirm>(pay);
+                                    if (conf?.InstanceInfo != null)
+                                    {
+                                        if (isHost) { h202 = true; hInst = conf.InstanceInfo.Id; }
+                                        else g202 = true;
+                                        var ls = BaseMessage.Deserialize<LobbyState>(conf.InstanceInfo.CustomData);
+                                        if (isHost) { if (TeamOf(ls, h.Id) == TeamSide.Alpha) hOwnAlpha = true; }
+                                        else
+                                        {
+                                            if (TeamOf(ls, g.Id) == TeamSide.Bravo) gOwnBravo = true;
+                                            if (TeamOf(ls, h.Id) == TeamSide.Alpha) gHostAlpha = true;
+                                        }
+                                    }
+                                }
                                 else if (ic == 0 && ec == MsgCodes.LobbyClientChangeSlot && pay.Length >= 6
                                     && BitConverter.ToInt32(pay, 0) == g.Id && pay[4] == 255 && pay[5] == 0)
                                 { if (isHost) h22echo = true; else g22echo = true; }
                                 else if (ic == 0 && ec == MsgCodes.LobbyClientSpectatorMode && pay.Length == b16.Length && pay.SequenceEqual(b16))
                                 { if (isHost) h16echo = true; else g16echo = true; }
+                                else if (ic == 0 && ec == MsgCodes.LobbyOptions)
+                                {
+                                    var o27 = BaseMessage.Deserialize<LobbyOptions>(pay);
+                                    if (o27 != null) { if (isHost) h27 = o27; else g27 = o27; }
+                                }
                                 else if (ic == 0 && ec == MsgCodes.RoomCreation)
                                 { if (isHost) h150 = true; else g150 = true; }
                             }
@@ -237,7 +316,19 @@ public static class ProbeSpec
             Thread.Sleep(15);
         }
 
+        bool g27ok = false;
+        {
+            Country C(LobbyOptions o, TeamSide side) =>
+                (o?.AllowedCountries != null && o.AllowedCountries.TryGetValue(side, out var a) && a != null && a.Length > 0) ? a[0] : Country.Random;
+            if (h27?.AllowedCountries != null && g27?.AllowedCountries != null)
+                g27ok = C(g27, TeamSide.Alpha) == C(h27, TeamSide.Alpha) && C(g27, TeamSide.Bravo) == C(h27, TeamSide.Bravo);
+        }
         Check("lobby: both 202", h202 && g202);
+        Check("lobby: host 202 own team==Alpha (abs view)", hOwnAlpha);
+        Check("lobby: guest 202 own team==Bravo + host==Alpha (absolute seating)", gOwnBravo && gHostAlpha);
+        Check("lobby: guest 27 AllowedCountries NOT swapped (absolute)", g27ok);
+        Check("lobby: second creator got separate instance", s2_202 && s2ViewAlpha && s2Inst != hInst && s2Inst > 0);
+        Check("lobby: /lobby-status lists both sessions", httpCount >= 2);
         Check("lobby: 22 echo guest->NotDefined[0] to both", h22echo && g22echo);
         Check("lobby: 16 echo raw to both (cid=guest side=101)", h16echo && g16echo);
         Check("lobby: 150 to both after Launching", h150 && g150);
@@ -247,7 +338,7 @@ public static class ProbeSpec
         Check("room: guest team==Spectators(100) (SpectatorPanel hard gate)", gr202 && guestSpecTeamOk);
         Check("room: 152=1 after HOST-ONLY 154 (spectator excluded from AllLoaded)", got1521);
         Check("room: 202#2 Type=21 Battle switch with spectator present", got202b);
-        try { hr?.Client.Shutdown("done"); gr?.Client.Shutdown("done"); h.Client.Shutdown("done"); g.Client.Shutdown("done"); } catch { }
+        try { hr?.Client.Shutdown("done"); gr?.Client.Shutdown("done"); h.Client.Shutdown("done"); g.Client.Shutdown("done"); s2.Client?.Shutdown("done"); } catch { }
         Thread.Sleep(500);
         Diag.Info(fail == 0 ? "[probe-spec] PASS" : "[probe-spec] FAIL=" + fail);
         return fail;

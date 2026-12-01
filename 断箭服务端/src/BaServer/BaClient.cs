@@ -42,7 +42,7 @@ public sealed class BaClient : BaseClient
     {
         try
         {
-            var ac = Host.Instance?.Lobby?.State?.Options?.AllowedCountries;
+            var ac = Host.Instance?.LobbyFor(Id)?.State?.Options?.AllowedCountries;
             if (ac != null && ac.TryGetValue(Team, out var pool) && pool != null && pool.Length > 0 && pool[0] != Country.Random)
                 return pool[0];
         }

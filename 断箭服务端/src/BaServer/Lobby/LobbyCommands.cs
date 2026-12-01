@@ -24,6 +24,9 @@ public static class LobbyCommands
     {
         try
         {
+            // 多厅（2026-12-01）：解析发送者会话；座位绝对，入站不翻译。
+            var sess = host.SessionOf(client.Id);
+            if (sess == null) { Diag.Info("lobby cmd " + code + " from sessionless client " + client.Id + " (dropped)"); return; }
             switch (code)
             {
                 case MsgCodes.ClientChangeDeck: Deck(host, data, client); return;
@@ -33,14 +36,14 @@ public static class LobbyCommands
                 case MsgCodes.LobbyClientStatus: ClientStatus(host, data, client); return;
                 case MsgCodes.RoomChangedStatus: LobbyStatus(host, data, client); return;
                 case MsgCodes.LobbyClientSpectatorMode: Spectator(host, data, client); return;
-                case MsgCodes.LobbyScenarioDifficulty: Difficulty(host, data); return;
+                case MsgCodes.LobbyScenarioDifficulty: Difficulty(host, data, client); return;
                 case MsgCodes.LobbyChangeTeamCountriesFilter: Countries(host, data, client); return;
-                case MsgCodes.LobbyScenarioPublicOptions: PublicOption(host, data); return;
+                case MsgCodes.LobbyScenarioPublicOptions: PublicOption(host, data, client); return;
                 case MsgCodes.LobbyKickClient: Kick(host, data, client); return;
-                case MsgCodes.LobbyFightFormat: host.Lobby.State.Options.FightFormat = new BitGalaxy(data).ReadByte(); return;
-                case MsgCodes.LobbySpectatorJoinTeamChats: host.Lobby.State.Options.SpectatorJoinTeamChats = data != null && data.Length > 0 && data[0] != 0; return;
-                case MsgCodes.LobbyChangeVisibility: host.Lobby.State.Options.IsPrivate = data != null && data.Length > 0 && data[0] != 0; return;
-                case MsgCodes.LobbyChangeMirrorMatch: host.Lobby.State.Options.AllowMirrorMatch = data != null && data.Length > 0 && data[0] != 0; return;
+                case MsgCodes.LobbyFightFormat: host.LobbyFor(client.Id).State.Options.FightFormat = new BitGalaxy(data).ReadByte(); return;
+                case MsgCodes.LobbySpectatorJoinTeamChats: host.LobbyFor(client.Id).State.Options.SpectatorJoinTeamChats = data != null && data.Length > 0 && data[0] != 0; return;
+                case MsgCodes.LobbyChangeVisibility: host.LobbyFor(client.Id).State.Options.IsPrivate = data != null && data.Length > 0 && data[0] != 0; return;
+                case MsgCodes.LobbyChangeMirrorMatch: host.LobbyFor(client.Id).State.Options.AllowMirrorMatch = data != null && data.Length > 0 && data[0] != 0; return;
                 case MsgCodes.LobbyChangeSlotStatus: SlotStatus(host, data, client); return;
                 case MsgCodes.LobbyScenarioHash: Diag.Info("29 scenario hash (log only) len=" + (data?.Length ?? 0)); return;
                 default: Diag.Info("lobby: unhandled code=" + code + " len=" + (data?.Length ?? 0)); return;
@@ -58,20 +61,20 @@ public static class LobbyCommands
         var c = host.FindClient(client.Id);
         if (c != null) c.ShortDeck = sd;
         // ★ 写进 lobby State（202 的专精图标读 ClientInfo/slot.ShortDeck；不写则恒 Spec0=问号）
-        if (c != null && host.Lobby?.State?.Teams != null
-            && host.Lobby.State.Teams.TryGetValue(c.Team, out var team))
+        if (c != null && host.LobbyFor(client.Id)?.State?.Teams != null
+            && host.LobbyFor(client.Id).State.Teams.TryGetValue(c.Team, out var team))
         {
             // ★ 规则（用户厘清）：队伍国家由房主设定(21/AllowedCountries)，玩家进队被限制在该队国家。
             //   70 上报的卡组国家钳制到该队允许国家，⛔ 反向改队伍国家。
             // ★ 规则：房主上报=设定该队国家；客机上报=被钳制到该队国家。
             Country[] pool = null;
-            if (host.Lobby.State.Options.AllowedCountries != null)
-                host.Lobby.State.Options.AllowedCountries.TryGetValue(c.Team, out pool);
+            if (host.LobbyFor(client.Id).State.Options.AllowedCountries != null)
+                host.LobbyFor(client.Id).State.Options.AllowedCountries.TryGetValue(c.Team, out pool);
             Country tc;
-            if (c.Id == host.Lobby.State.HostId)
+            if (c.Id == host.LobbyFor(client.Id).State.HostId)
             {
                 tc = sd.Country != Country.Random ? sd.Country : (pool != null && pool.Length > 0 ? pool[0] : Country.Russia);
-                ApplyTeamCountry(host, c.Team, tc);
+                ApplyTeamCountry(host, client, c.Team, tc);
             }
             else
             {
@@ -81,8 +84,8 @@ public static class LobbyCommands
             if (team.Clients != null && team.Clients.TryGetValue(c.Id, out var ci)) { ci.ShortDeck = sd; ci.Country = tc; }
             if (c.Slot >= 0 && c.Slot < team.Slots.Length) { team.Slots[c.Slot].ClientShortDeck = sd; team.Slots[c.Slot].Country = tc; }
         }
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.ClientChangeDeck, sd.Serialize());
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.ClientChangeDeck, sd.Serialize());
         Diag.Info("70 deck stored client=" + sd.ClientId + " country=" + sd.Country + "（只存不校验，永不发 72）");
     }
 
@@ -92,7 +95,7 @@ public static class LobbyCommands
         if (opt == null) return;
         // 客户端 27 里的 LobbyType 是建房旧值 ⇒ 必须改写回 hail 房型（否则 IsSkirmishLobby 翻假）
         opt.LobbyType = (LobbyType)host.LobbyTypeByte;
-        var cur = host.Lobby.State.Options;
+        var cur = host.LobbyFor(client.Id).State.Options;
         if (cur != null)
         {
             opt.Difficulty = cur.Difficulty;
@@ -104,15 +107,15 @@ public static class LobbyCommands
         }
         if (opt.Map == null || string.IsNullOrEmpty(opt.Map.Name) || opt.Map.Name == "local")
         {
-            var auth = host.Lobby.State.ScenarioMeta?.Map;
+            var auth = host.LobbyFor(client.Id).State.ScenarioMeta?.Map;
             if (auth != null && !string.IsNullOrEmpty(auth.Name)) opt.Map = auth;
         }
         // uid 51 = ui_lobby_Timer（分钟）→ 本局时长
         if (opt.ScenarioPublicOptions != null && opt.ScenarioPublicOptions.TryGetValue(51, out var t) && t != null && t.Value > 0)
             host.LobbyTimerMinutes = t.Value;
-        host.Lobby.State.Options = opt;
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.LobbyOptions, opt.Serialize());   // 含发送者（UI 刷新挂事件上）
+        host.LobbyFor(client.Id).State.Options = opt;
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyOptions, opt.Serialize());   // 含发送者（UI 刷新挂事件上）
         Diag.Info("27 options merged lobbyType=" + opt.LobbyType + " map=" + opt.Map?.Name);
     }
 
@@ -122,13 +125,13 @@ public static class LobbyCommands
         if (sm == null) return;
         if (sm.Map == null || string.IsNullOrEmpty(sm.Map.Name) || sm.Map.Name == "local")
         {
-            var cur = host.Lobby.State.Options?.Map;
+            var cur = host.LobbyFor(client.Id).State.Options?.Map;
             if (cur != null && cur.Name != "local") sm.Map = cur;
         }
-        host.Lobby.State.ScenarioMeta = sm;   // ★ 必须落库（202 用它，否则国旗/预设乱）
-        if (sm.Map != null) host.Lobby.State.Options.Map = sm.Map;
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.LobbyScenarioMeta, sm.Serialize());
+        host.LobbyFor(client.Id).State.ScenarioMeta = sm;   // ★ 必须落库（202 用它，否则国旗/预设乱）
+        if (sm.Map != null) host.LobbyFor(client.Id).State.Options.Map = sm.Map;
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyScenarioMeta, sm.Serialize());
         Diag.Info("28 meta stored name=" + sm.Name + " map=" + sm.Map?.Name);
     }
 
@@ -139,17 +142,17 @@ public static class LobbyCommands
         var bg = new BitGalaxy(data);
         byte team = bg.ReadByte();
         byte slot = bg.ReadByte();
-        var seat = host.Lobby.MoveHuman(c.Id, c.Name, (TeamSide)team, slot);
+        var seat = host.LobbyFor(client.Id).MoveHuman(c.Id, c.Name, (TeamSide)team, slot);
         c.Team = seat.team; c.Slot = seat.slot;
         // 防御不变量：坐进参战队=参战（清观战标记）。否则残留 SpectatorMode≠255 会让 AllLoaded 排除
         //   唯一参战者→players=0 死锁。官方 22 接收端不触 SpectatorMode（isil 实读），此为服务端自保口径。
         if (seat.team == TeamSide.Alpha || seat.team == TeamSide.Bravo)
         {
             c.SpectatorMode = TeamSide.NotDefined;
-            var ci = host.Lobby.FindHuman(c.Id);
+            var ci = host.LobbyFor(client.Id).FindHuman(c.Id);
             if (ci != null) ci.SpectatorMode = TeamSide.NotDefined;
         }
-        host.RebuildLobby();
+        host.SyncSession(host.SessionOf(client.Id));
         // 重编码：int clientId + byte team + byte slot（裁决结果）
         var w = new BitGalaxy();
         w.WriteValue(client.Id);
@@ -157,7 +160,7 @@ public static class LobbyCommands
         w.WriteValue((byte)seat.slot);
         byte[] enc = w.Data;
         if (enc.Length != w.LengthBytes) Array.Resize(ref enc, w.LengthBytes);
-        host.BroadcastLobby(MsgCodes.LobbyClientChangeSlot, enc);
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyClientChangeSlot, enc);
         Diag.Info("22 slot request " + team + "/" + slot + " => " + seat.team + "[" + seat.slot + "]");
     }
 
@@ -167,10 +170,10 @@ public static class LobbyCommands
         byte st = (byte)(csd?.Status ?? ClientLobbyStatus.NotReady);
         var c = host.FindClient(client.Id);
         if (c != null) c.Ready = st == (byte)ClientLobbyStatus.Ready;
-        var applied = host.Lobby.SetReady(client.Id, st);
-        host.RebuildLobby();
+        var applied = host.LobbyFor(client.Id).SetReady(client.Id, st);
+        host.SyncSession(host.SessionOf(client.Id));
         var outData = new ClientsStatusData { Ids = new[] { client.Id }, Status = applied }.Serialize();
-        host.BroadcastLobby(MsgCodes.LobbyClientStatus, outData);
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyClientStatus, outData);
         Diag.Info("20 status=" + st + " applied=" + (int)applied);
     }
 
@@ -180,11 +183,11 @@ public static class LobbyCommands
         Diag.Info("152 lobby-status=" + st + (st == 10 ? " (Launching => 150)" : ""));
         if (st == (byte)NetworkCommon.Enums.LobbyStatus.Launching)
         {
-            host.WriteMatchFile();
-            host.Send150ToAll();
+            host.WriteMatchFile(host.SessionOf(client.Id));
+            host.Send150ToAll(host.SessionOf(client.Id));
         }
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.RoomChangedStatus, data);
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.RoomChangedStatus, data);
     }
 
     // ★ 16 官方语义（isil_1216 NetworkLobbyMessageHandler.OnClientChangeSpectatorMode，A 级）：
@@ -201,26 +204,26 @@ public static class LobbyCommands
         var c = host.FindClient(cid);
         if (c == null) { Diag.Info("16 spectator-mode target not found cid=" + cid + " (ignored)"); return; }
         c.SpectatorMode = (TeamSide)side;
-        var ci = host.Lobby.FindHuman(cid);
+        var ci = host.LobbyFor(client.Id).FindHuman(cid);
         if (ci != null) ci.SpectatorMode = (TeamSide)side;
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.LobbyClientSpectatorMode, data);   // 原样回声（官方接收端按 cid 应用）
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyClientSpectatorMode, data);   // 原样回声（官方接收端按 cid 应用）
         Diag.Info("16 spectator-mode cid=" + cid + " side=" + side + " by=" + client.Id + " (field only, no team move)");
     }
 
-    private static void Difficulty(Host host, byte[] data)
+    private static void Difficulty(Host host, byte[] data, BaseClient client)
     {
         // 有效域 1..3（客户端 Difficulty-1 当列表下标，0 崩）；⛔ 不回推
         byte d = new BitGalaxy(data).ReadByte();
-        host.Lobby.State.Options.Difficulty = (byte)Math.Max(1, Math.Min(3, (int)d));
-        host.RebuildLobby();
-        Diag.Info("19 difficulty clamped -> " + host.Lobby.State.Options.Difficulty + " (no echo)");
+        host.LobbyFor(client.Id).State.Options.Difficulty = (byte)Math.Max(1, Math.Min(3, (int)d));
+        host.SyncSession(host.SessionOf(client.Id));
+        Diag.Info("19 difficulty clamped -> " + host.LobbyFor(client.Id).State.Options.Difficulty + " (no echo)");
     }
 
     // ★ 统一国家变更：写Options/队/槽/所有ClientInfo.Country，广播21＋重推205刷新卡旗（卡旗读ClientInfo.Country，不刷就停旧值）。
-    private static void ApplyTeamCountry(Host host, TeamSide team, Country tc)
+    private static void ApplyTeamCountry(Host host, BaseClient client, TeamSide team, Country tc)
     {
-        var st = host.Lobby.State;
+        var st = host.LobbyFor(client.Id).State;
         if (st.Options.AllowedCountries == null) st.Options.AllowedCountries = new Dictionary<TeamSide, Country[]>();
         st.Options.AllowedCountries[team] = new[] { tc };
         if (st.Teams.TryGetValue(team, out var t))
@@ -231,12 +234,12 @@ public static class LobbyCommands
                 foreach (var ci in t.Clients.Values)
                 {
                     ci.Country = tc;
-                    host.BroadcastLobby(205, ci.Serialize());   // IncomingClient=205 刷新卡旗
+                    host.BroadcastLobby(host.SessionOf(client.Id), 205, ci.Serialize());   // IncomingClient=205 刷新卡旗
                 }
         }
-        host.Lobby.StampAllowedCountries();
-        host.RebuildLobby();
-        host.BroadcastLobby(MsgCodes.LobbyChangeTeamCountriesFilter,
+        host.LobbyFor(client.Id).StampAllowedCountries();
+        host.SyncSession(host.SessionOf(client.Id));
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyChangeTeamCountriesFilter,
             new LobbyTeamCountriesFilter { TeamSide = team, Countries = new[] { tc } }.Serialize());
     }
 
@@ -246,20 +249,20 @@ public static class LobbyCommands
         var f = BaseMessage.Deserialize<LobbyTeamCountriesFilter>(data);
         if (f == null) return;
         // ★ 只有房主能设定队伍国家；客机被限制，发21忽略
-        if (client.Id != host.Lobby?.State?.HostId) { Diag.Info("21 ignored (non-host)"); return; }
+        if (client.Id != host.LobbyFor(client.Id)?.State?.HostId) { Diag.Info("21 ignored (non-host)"); return; }
         var pool = f.Countries ?? Array.Empty<Country>();
-        if (pool.Length > 0) ApplyTeamCountry(host, f.TeamSide, pool[0]);
+        if (pool.Length > 0) ApplyTeamCountry(host, client, f.TeamSide, pool[0]);
         Diag.Info("21 countries team=" + f.TeamSide + " pool=[" + string.Join(",", pool) + "]");
     }
 
-    private static void PublicOption(Host host, byte[] data)
+    private static void PublicOption(Host host, byte[] data, BaseClient client)
     {
         var po = BaseMessage.Deserialize<LobbyScenarioPublicOption>(data);
         if (po == null) return;
-        if (host.Lobby.State.Options.ScenarioPublicOptions == null)
-            host.Lobby.State.Options.ScenarioPublicOptions = new Dictionary<int, LobbyScenarioPublicOption>();
-        host.Lobby.State.Options.ScenarioPublicOptions[po.Uid] = po;
-        host.RebuildLobby();
+        if (host.LobbyFor(client.Id).State.Options.ScenarioPublicOptions == null)
+            host.LobbyFor(client.Id).State.Options.ScenarioPublicOptions = new Dictionary<int, LobbyScenarioPublicOption>();
+        host.LobbyFor(client.Id).State.Options.ScenarioPublicOptions[po.Uid] = po;
+        host.SyncSession(host.SessionOf(client.Id));
         Diag.Info("18 public-option uid=" + po.Uid + " value=" + po.Value + " (no echo)");
     }
 
@@ -279,7 +282,7 @@ public static class LobbyCommands
         byte team = bg.ReadByte(), slot = bg.ReadByte(), status = bg.ReadByte(), preset = bg.ReadByte(), nameIdx = bg.ReadByte();
         var side = (TeamSide)team;
         bool humanHere = false;
-        foreach (var c in host.Roster) if (c.Team == side && c.Slot == slot) humanHere = true;
+        foreach (var c in host.SessionOf(client.Id).Roster) if (c.Team == side && c.Slot == slot) humanHere = true;
         int botId = 0;
         if (status == (byte)LobbySlotStatus.OccupiedByBot)
         {
@@ -288,27 +291,27 @@ public static class LobbyCommands
             if (bot == null) { bot = new BaBot { Team = side, Slot = slot, BotId = host.NextBotId() }; host.Bots.Add(bot); }
             bot.Preset = preset; bot.NameIdx = nameIdx;
             botId = bot.BotId;
-            host.Lobby.SetSlot(side, slot, LobbySlotStatus.OccupiedByBot, preset, nameIdx, botId);
+            host.LobbyFor(client.Id).SetSlot(side, slot, LobbySlotStatus.OccupiedByBot, preset, nameIdx, botId);
         }
         else if (status == (byte)LobbySlotStatus.Free)
         {
             host.Bots.RemoveAll(b => b.Team == side && b.Slot == slot);
-            host.Lobby.SetSlot(side, slot, LobbySlotStatus.Free, 0, 0, 0);
+            host.LobbyFor(client.Id).SetSlot(side, slot, LobbySlotStatus.Free, 0, 0, 0);
         }
         else if (status == (byte)LobbySlotStatus.Locked)
         {
             // ★ 允许锁任意槽（含本队最后一格）：客户端允许发（真机 6 次点击），全 AI 队是合法配置。
             //   二代 J6「per-team 最后可玩槽守卫」过度——2026-11-27 02:07 真机用户被拒 6 次点名。
             //   房间仍可加入 Alpha/候补；房主配置自由，⛔ 不替用户做决定。
-            host.Lobby.SetSlot(side, slot, LobbySlotStatus.Locked, 0, 0, 0);
+            host.LobbyFor(client.Id).SetSlot(side, slot, LobbySlotStatus.Locked, 0, 0, 0);
         }
-        host.RebuildLobby();
+        host.SyncSession(host.SessionOf(client.Id));
         // 下行 11B：team slot status botId(int32 LE) preset nameIdx 00 00（官方抓包形状）
         byte[] enc = new byte[11];
         enc[0] = team; enc[1] = slot; enc[2] = status;
         BitConverter.GetBytes(botId).CopyTo(enc, 3);
         enc[7] = preset; enc[8] = nameIdx;
-        host.BroadcastLobby(MsgCodes.LobbyChangeSlotStatus, enc);
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyChangeSlotStatus, enc);
         Diag.Info("24 slot-status " + side + "[" + slot + "]=" + status + " botId=" + botId);
     }
 }

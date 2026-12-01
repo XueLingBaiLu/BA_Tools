@@ -18,6 +18,8 @@ public static class SelfTest
     private static string Workspace()
     {
         // bin/Debug/net10.0 → 上 5 级 = 断箭服务端 → 上 1 级 = 工作区根
+        string ov = Environment.GetEnvironmentVariable("BA_WORKSPACE");
+        if (!string.IsNullOrEmpty(ov)) return Path.GetFullPath(ov);
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
     }
 

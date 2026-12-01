@@ -358,6 +358,10 @@ def test_the_package_still_hands_out_the_same_nine_names() -> None:
     6 处调用方（cli/diag.py · app/diag/ui.py ×2 · shell/main_window.py ·
     screens/armory/detail_panel.py · screens/editor/pages/base.py ×2）全靠这一条 ——
     改前改后**一个调用方都不许动**。
+
+    ★ 2026-12-01：多了一个 `process_integrity`（Low IL 判据，见 `app/shell/main_window.py`
+    的 `_warn_low_integrity_once`）。这是**有意扩的**：低完整性会话下写盘必被 Windows 拒，
+    产品得能自己说清原因。除了这一个，其余九个是惰性化当时的那一份，⛔ 别缩水。
     """
     from ba_mod_maker.app import diag
     from ba_mod_maker.app.diag import report as submodule_report
@@ -369,6 +373,7 @@ def test_the_package_still_hands_out_the_same_nine_names() -> None:
         "guard",
         "install_all",
         "install_stray_window_guard",
+        "process_integrity",
         "set_context",
         "tail",
         "warn",

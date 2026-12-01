@@ -366,8 +366,20 @@ def default_path_hint() -> str:
 # --------------------------------------------------------------------------- #
 # 会话级共享状态 —— 面板之间**只能经这里**交换数据
 # --------------------------------------------------------------------------- #
-#: 与游戏同版的 Unity 编辑器 —— **默认值**（用户可在 ① 里改，改完进会话）。
-UNITY_EDITOR = Path("D:/Unity/6000.3.24f1/Editor/Unity.exe")
+#: 与游戏同版的 Unity 编辑器 —— **旧固定兜底**（分发口径 2026-12-01：发现走内核单份）。
+_UNITY_EDITOR_LEGACY = Path("D:/Unity/6000.3.24f1/Editor/Unity.exe")
+
+
+def unity_editor_default() -> Path:
+    """Unity.exe 默认值：内核 unity_locate 发现（env BA_UNITY_EDITOR → Hub → 兜底）。
+
+    内核缺失（装成插件没带 _kernel）那条死路上退回旧固定值 —— 与 game_root() 同款守卫。
+    """
+    try:
+        from ba_mod_maker.core.assets.unity_locate import find_unity_editor  # noqa: PLC0415
+    except Exception:  # noqa: BLE001  —— 内核缺失时不抛
+        return _UNITY_EDITOR_LEGACY
+    return find_unity_editor() or _UNITY_EDITOR_LEGACY
 #: 工作区里那个素材线 Unity 6 构建工程的相对位置（默认值的**形状**，不是开发机的字面量）。
 UNITY_PROJECT_RELATIVE = ("_work", "build6")
 
@@ -399,7 +411,7 @@ def session() -> dict[str, object]:
         _SESSION.update(
             {
                 "game_root": None,  # ① 起步 · 环境 探到的游戏根
-                "unity_editor": str(UNITY_EDITOR),
+                "unity_editor": str(unity_editor_default()),
                 "unity_project": str(unity_project_default()),
                 "last_bundle": None,  # ⑤ 打包 · Unity 造出来的包，⑥ 出厂闸读它
                 "last_gate": None,  # ⑥ 的读数摘要
@@ -513,7 +525,7 @@ def game_root() -> Path | None:
 def unity_editor() -> Path:
     """当前 Unity 编辑器路径：**会话里有就用会话的**，没有就用默认值。"""
     raw = session().get(EDITOR_KEY)
-    return Path(str(raw)) if raw else UNITY_EDITOR
+    return Path(str(raw)) if raw else unity_editor_default()
 
 
 def unity_project() -> Path:
@@ -531,8 +543,8 @@ def set_unity(*, editor: str | None = None, project: str | None = None) -> None:
 
 
 def reset_unity() -> None:
-    """恢复成默认那两条（本机实测路径）。"""
-    set_session(**{EDITOR_KEY: str(UNITY_EDITOR), PROJECT_KEY: str(unity_project_default())})
+    """恢复成默认那两条（发现单份 + 工程相对位）。"""
+    set_session(**{EDITOR_KEY: str(unity_editor_default()), PROJECT_KEY: str(unity_project_default())})
 
 
 # --------------------------------------------------------------------------- #

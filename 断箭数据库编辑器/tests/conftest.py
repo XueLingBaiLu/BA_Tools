@@ -187,6 +187,28 @@ def _autosave_dir(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_patch_delta(tmp_path, monkeypatch):
+    """把 DLL 补丁的反向 Δ 落点指到本用例自己的临时目录。
+
+    产品侧那条接缝是 `BA_MOD_MAKER_VAR_DIR`（见 `dllpatch.delta_path()`）：
+    不指的话 `dllpatch.apply()` 会写**用户真正的** `~/.ba_mod_maker/patchdelta/`。
+
+    两条实测代价（都不是洁癖）：
+
+    1. 2026-11-12 事故：跑一遍 `tests/test_dllpatch.py`，真的
+       `GameAssembly.dll.patchdelta` 被覆盖成合成 DLL 那份（size 26214400、build 1.2.0），
+       GUI/CLI 于是认不出用户已经打好的补丁。
+    2. 2026-12-01 复现：`-n auto` 下多个 worker 同时写同一个
+       `GameAssembly.dll.patchdelta.tmp` ⇒ `PermissionError [Errno 13]`，
+       `test_asset_add` / `test_online_redline` **随机红**（同一命令跑 3 次红 2 次）。
+
+    用 tmp_path（每用例一份）而不是 session 级目录：Δ 会被 `status()` 按 size/build 认，
+    同一 worker 里跨用例共用一份会让"原版 / 已打补丁"的判定串数据。
+    """
+    monkeypatch.setenv("BA_MOD_MAKER_VAR_DIR", str(tmp_path / "_var"))
+
+
+@pytest.fixture(autouse=True)
 def _flush_deferred_deletes():
     """每条用例收尾时，把 detach() 排下的销毁**真的**跑掉。
 

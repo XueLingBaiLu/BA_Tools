@@ -321,7 +321,11 @@ def _package_from_the_real_dataset(tmp_path):
     root = find_dataset_root()
     if root is None:
         pytest.skip("未找到 DataBaseCompiled 数据源")
-    instance = load_dataset(root).instance(INSTANCE_ID)
+    dataset = load_dataset(root)
+    # 数据源换版本后 pathID 会变（2026-11-11：52085 已随旧版挪进 _archive-1.2.1，
+    # 现场只剩 52713…52739）⇒ 与 tests/conftest.clean_instance() 同一口径：缺了就取最后一个。
+    path_id = INSTANCE_ID if INSTANCE_ID in dataset.instances else list(dataset.instances)[-1]
+    instance = dataset.instance(path_id)
     path = tmp_path / "源包.zip"
     write_package(plan_package(instance), path)
     return path

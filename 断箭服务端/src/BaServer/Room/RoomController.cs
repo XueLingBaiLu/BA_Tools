@@ -146,15 +146,18 @@ public sealed class RoomController
 
     private void EchoDecks()
     {
-        // 70 回显必须带 ClientId 前缀（ClientShortDeck.ClientId），否则接收端查不到人静默丢弃
+        // 70 回显必须带 ClientId 前缀（ClientShortDeck.ClientId），否则接收端查不到人静默丢弃。
+        // ★ 2026-12-01 1.3.0 真机：回显给自己会触发 OnClientChangeDeck → `Deck set to: null` + NRE
+        //   （20:52 日志：WaitingRoom entered 后立刻 Deck set to: null）。官方房间抓包 0 条 70 ⇒
+        //   只发给**同房其他人**，卡组本人保持本地那份。
         foreach (var c in _host.Roster)
         {
-            // ★ null=该玩家还没上报卡组→不广播零值（否则别人看他空卡组/不一致）；客户端走默认deck分支与本人一致。
             if (c.ShortDeck == null) { Diag.Info("70 echo skip (no deck yet) client=" + c.Id); continue; }
             var sd = c.ShortDeck;
             byte[] data = sd.Serialize();
-            _inst.SendMessageToAll(MsgCodes.ClientChangeDeck, data, GalaxyDeliveryType.reliableOrdered);
-            Diag.Tx("-> 70 deck echo client=" + c.Id + " len=" + data.Length);
+            foreach (var t in _host.Roster)
+                if (t.Id != c.Id) t.SendMessage(MsgCodes.ClientChangeDeck, data, GalaxyDeliveryType.reliableOrdered);
+            Diag.Tx("-> 70 deck echo to peers client=" + c.Id + " len=" + data.Length);
         }
     }
 
@@ -216,20 +219,25 @@ public sealed class RoomController
                 break;
 
             case MsgCodes.ClientChangeDeck:   // 70：只存不校验（⛔ 永不发 72）
+            {
+                int origLen = data?.Length ?? 0;
                 try
                 {
                     var sd = BaseMessage.Deserialize<ClientShortDeck>(data);
                     if (c != null && sd != null)
                     {
-                        sd.ClientId = client.Id;   // ★ 客户端省略 ClientId(=0)；回显必须补发送者 id（坑#4：查不到人静默丢弃）
+                        sd.ClientId = client.Id;   // ★ 客户端省略 ClientId(=0)；转发必须补发送者 id（坑#4：查不到人静默丢弃）
                         c.ShortDeck = sd;
                         data = sd.Serialize();
                     }
                     Diag.Info("70 deck stored client=" + client.Id + " country=" + sd?.Country + "（只存不校验）");
                 }
                 catch (Exception ex) { Diag.Warn("70 decode: " + ex.Message); }
-                Relay(code, data, -1);   // 广播给所有人（含发送者，官方回声口径）
+                // ★ 不回给发送者：1.3.0 客户端把回给它的 70 当成卡组变更，空 70 会把本地 deck 置 null
+                //   （20:52 真机 `Deck set to: null` + OnClientChangeDeck NRE）。空载荷也不转给其他人。
+                if (origLen > 0) Relay(code, data, client.Id);
                 break;
+            }
 
             case MsgCodes.SpawnUnit:   // 80：不校验单位 id ⇒ mod 新单位能出兵
                 AcceptSpawn(data, client);

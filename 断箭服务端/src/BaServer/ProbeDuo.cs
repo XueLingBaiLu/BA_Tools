@@ -78,6 +78,7 @@ public static class ProbeDuo
         // ⛔ g 延后到 h 收到 202 再连：服务端 host = 首个进房者，UDP 竞态会让探针的 host 假设翻车
         if (h.Conn == null) { Diag.Err("duo: connect null"); return 2; }
 
+        int hInst = 0;
         bool h202 = false, g202 = false, g22sent = false, h22echo = false, g22echo = false, h152sent = false, h150 = false, g150 = false;
         bool lobbyDone = false, roomStarted = false;
         bool hr202 = false, gr202 = false, seatsOk = false, h154a = false, g154a = false, got1521 = false, h155sent = false;
@@ -99,9 +100,9 @@ public static class ProbeDuo
             // ── 大厅阶段 ──
             if (!lobbyDone)
             {
-                if (h202 && g.Conn == null)
+                if (hInst > 0 && g.Conn == null)
                 {
-                    g.Connect(host, lobbyPort, Hail(g.Token, "duo lobby"));
+                    g.Connect(host, lobbyPort, HailJoin(g.Token, hInst));
                     Diag.Info("duo: guest dialing (host seated first)");
                 }
                 foreach (var p in new[] { h, g })
@@ -272,7 +273,13 @@ public static class ProbeDuo
                             {
                                 if (ic == (byte)InternalMessageCodes.enterInInstance)
                                 {
-                                    if (isHost) h202 = true; else g202 = true;
+                                    if (isHost)
+                                    {
+                                        h202 = true;
+                                        var hc = BaseMessage.Deserialize<MessEnterInstanceConfirm>(pay);
+                                        hInst = hc?.InstanceInfo?.Id ?? 0;
+                                    }
+                                    else g202 = true;
                                 }
                                 else if (ic == 0 && ec == MsgCodes.LobbyClientChangeSlot && pay.Length >= 6
                                     && BitConverter.ToInt32(pay, 0) == g.Id && pay[4] == 1 && pay[5] == 0)

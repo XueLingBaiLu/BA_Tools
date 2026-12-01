@@ -96,15 +96,22 @@ public static class HttpStatus
 
     private static string Build()
     {
+        // 多厅（2026-12-01）：{"s":[{id,name,type,max,current,host},...]}；gate 逐条转 ModelLobbyList。
         var h = Host.Instance;
-        int current = h?.Roster.Count ?? 0;
-        string name = h?.Lobby?.State?.Name ?? "local lobby";
-        int type = h?.LobbyTypeByte ?? 0;
-        int host = h?.HostId ?? 0;
-        int id = h?.InstanceId ?? 1;
-        // 可玩槽=Alpha5+Bravo5=10（22:1x 用户点名 1/16 应为 1/10）
-        return "{\"id\":" + id + ",\"name\":\"" + Escape(name) + "\",\"type\":" + type +
-               ",\"max\":10,\"current\":" + current + ",\"host\":" + host + "}";
+        var arr = new List<string>();
+        if (h != null)
+            foreach (var s in h.Sessions.Values)
+            {
+                int current = s.Roster.Count;
+                string name = s.Lobby?.State?.Name ?? "local lobby";
+                int type = s.Roster.Count > 0 ? s.Roster[0].LobbyTypeByte : 0;
+                int host = s.HostId;
+                int id = s.InstanceId;
+                // 可玩槽=Alpha5+Bravo5=10（22:1x 用户点名 1/16 应为 1/10）
+                arr.Add("{\"id\":" + id + ",\"name\":\"" + Escape(name) + "\",\"type\":" + type +
+                        ",\"max\":10,\"current\":" + current + ",\"host\":" + host + "}");
+            }
+        return "{\"s\":[" + string.Join(",", arr) + "]}";
     }
 
     private static string Escape(string s)

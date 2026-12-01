@@ -44,6 +44,7 @@ _EXPORTS: dict[str, str] = {
     "guard": "log",
     "install_all": "log",
     "install_stray_window_guard": "log",
+    "process_integrity": "log",
     "set_context": "log",
     "tail": "log",
     "warn": "log",

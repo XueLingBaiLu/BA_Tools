@@ -174,6 +174,29 @@ def test_find_bundle_returns_none_without_a_game(tmp_path: Path) -> None:
     assert find_localization_bundle(tmp_path / "nope") is None
 
 
+def test_missing_unitypy_resources_degrades_instead_of_raising(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """冻结包实测（2026-12-01 22:04）：PyInstaller 没收 `UnityPy.resources` 数据包 ⇒
+    `importlib.resources.files` 抛 ModuleNotFoundError，一路穿到卡片构造，界面直接「未捕获的异常」。
+    本函数的契约是**绝不抛**：读不到退内置降级名，并在 note 里点名原因。
+    """
+    from ba_mod_maker.core.assets import localization
+
+    bundle = tmp_path / ("localization_assets_all_" + "0" * 32 + ".bundle")
+    bundle.write_bytes(b"not a real bundle")
+    monkeypatch.setattr(localization, "find_localization_bundle", lambda *a, **k: bundle)
+
+    def boom(*_a, **_k):
+        raise ModuleNotFoundError("No module named 'UnityPy.resources'")
+
+    monkeypatch.setattr(localization, "read_bundle_entries", boom)
+    loc = load_localization(tmp_path, cache_dir=tmp_path / "cache")
+    assert loc.source == SOURCE_BUILTIN
+    assert loc.is_degraded
+    assert "UnityPy" in loc.note
+
+
 # --------------------------------------------------------------------------- #
 # 真读游戏包（slow）
 # --------------------------------------------------------------------------- #

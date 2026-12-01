@@ -30,7 +30,39 @@ public static class Program
         }
         Diag.Open(role);
         if (role == "selftest") { return SelfTest.Run(); }
-        if (role == "transform-analysis") { return TransformAnalysis.Run(args.Length > 1 ? args[1] : @"D:\断箭模组制作\断箭服务端\captures\room-31085.bin"); }
+        if (role == "dump-lobby")
+        {
+            // 临时取证探针：解码官方 golden 202 / 或本地 Build 的 202，逐队打印国家口径（bug1 对照）。
+            string file = null; bool asRoom = false;
+            foreach (var a in args) { if (a.StartsWith("--file=")) file = a.Substring(7); if (a == "--room") asRoom = true; }
+            byte[] bytes = file != null ? System.IO.File.ReadAllBytes(file)
+                : BaServer.Lobby.LobbyModel.Build(1, "host", "dump", NetworkCommon.Enums.LobbyType.Skirmish).State.Serialize();
+            if (asRoom)
+            {
+                var rs = GalaxyCoreCommon.BaseMessage.Deserialize<NetworkCommon.Messages.Game.RoomState>(bytes);
+                Console.WriteLine("ROOM host=" + rs.HostId);
+                foreach (var kv in rs.Teams)
+                {
+                    var t = kv.Value;
+                    Console.WriteLine("team " + kv.Key + " Country=" + t.Country);
+                    foreach (var s in t.Slots) if (s.Status == NetworkCommon.Enums.LobbySlotStatus.Occupied) Console.WriteLine("  slot " + s.ClientId + " country=" + s.Country);
+                    foreach (var c in t.Clients) Console.WriteLine("  client " + c.Key + " team=" + c.Value.TeamSide + " country=" + c.Value.Country + " slot=" + c.Value.SlotIdx);
+                }
+                return 0;
+            }
+            var st = GalaxyCoreCommon.BaseMessage.Deserialize<NetworkCommon.Messages.Lobby.LobbyState>(bytes);
+            Console.WriteLine("name=" + st.Name + " host=" + st.HostId);
+            foreach (var kv in st.Teams)
+            {
+                var t = kv.Value;
+                Console.WriteLine("team " + kv.Key + " Country=" + t.Country);
+                foreach (var s in t.Slots) if (s.Status == NetworkCommon.Enums.LobbySlotStatus.Occupied) Console.WriteLine("  slot " + s.ClientId + " country=" + s.Country);
+                foreach (var c in t.Clients) Console.WriteLine("  client " + c.Key + " team=" + c.Value.TeamSide + " country=" + c.Value.Country + " slot=" + c.Value.SlotIdx);
+            }
+            Console.WriteLine("options.allowed: " + (st.Options?.AllowedCountries == null ? "(null)" : string.Join(";", System.Linq.Enumerable.Select(st.Options.AllowedCountries, kv => kv.Key + "=[" + string.Join(",", kv.Value) + "]"))));
+            return 0;
+        }
+        if (role == "transform-analysis") { return TransformAnalysis.Run(args.Length > 1 ? args[1] : System.IO.Path.Combine(AppContext.BaseDirectory, "captures", "room-31085.bin")); }
         if (role == "probe") { return Probe.Run(probeHost, port, appId); }
         if (role == "probe-room") { return ProbeRoom.Run(probeHost, port, appId, timeoutMs); }
         if (role == "probe-duo") { return ProbeDuo.Run(probeHost, 30298, roomPort, appId, timeoutMs, ending); }

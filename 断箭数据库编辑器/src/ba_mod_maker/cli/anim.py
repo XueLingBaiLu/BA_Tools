@@ -1007,12 +1007,12 @@ def add_parser(sub: Any) -> argparse.ArgumentParser:
         "container",
         help="导出 AnimationManager._container **整表**（只读，PPtr 解成骨骼/对象名）",
         epilog=(
-            "为什么有它：`anim params` 只读 `_settings` 那 7 个 float；复刻游戏里的驱动效果",
-            "（轮速/履带/悬挂/后坐）要的是**整张表**——`_suspension` 每根轴的 Bone+行程、",
-            "`_wheels`/`_traks` 的 PPtr、`_acceleration` 的动画曲线。",
+            "为什么有它：`anim params` 只读 `_settings` 那 7 个 float；复刻游戏里的驱动效果"
+            "（轮速/履带/悬挂/后坐）要的是**整张表**——`_suspension` 每根轴的 Bone+行程、"
+            "`_wheels`/`_traks` 的 PPtr、`_acceleration` 的动画曲线。\n"
             "退出码：\n"
             "  0  读到了\n"
-            "  2  用不了（打不开包 / 没有这个 pathID / 它不是 AnimationManager）\n",
+            "  2  用不了（打不开包 / 没有这个 pathID / 它不是 AnimationManager）\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

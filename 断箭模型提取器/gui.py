@@ -88,11 +88,19 @@ class Main(QtWidgets.QMainWindow):
         self._worker = None
         self.repo = core.find_repo()
         self.py = core.find_python(self.repo)
-        self.game = core.game_root(None)
+        saved_game = load_ui_state().get("game_root") or None
+        self.game = core.game_root(saved_game)
         self._build()
+        self.game_edit.setText(str(self.game or saved_game or ""))
         self._startup()
 
     def closeEvent(self, event):
+        text = self.game_edit.text().strip()
+        if text and text != str(self.game or ""):
+            g = core.game_root(text)
+            if g is not None:
+                self.game = g
+                self._save_game(str(g))
         state = load_ui_state()
         state["maximized"] = bool(self.windowState() & QtCore.Qt.WindowState.WindowMaximized)
         save_ui_state(state)
@@ -105,6 +113,20 @@ class Main(QtWidgets.QMainWindow):
         v = QtWidgets.QVBoxLayout(root)
         v.setContentsMargins(12, 12, 12, 12)
         v.setSpacing(8)
+
+        grow = QtWidgets.QHBoxLayout()
+        grow.addWidget(QtWidgets.QLabel("游戏"))
+        self.game_edit = QtWidgets.QLineEdit()
+        self.game_edit.setPlaceholderText("自动发现（Steam 注册表/库）；也可手动指到游戏安装目录")
+        btn_pick = QtWidgets.QPushButton("选择…")
+        btn_pick.clicked.connect(self._pick_game)
+        btn_auto = QtWidgets.QPushButton("自动")
+        btn_auto.setToolTip("清除手动选择，按 Steam 注册表 / libraryfolders.vdf 重新发现")
+        btn_auto.clicked.connect(self._auto_game)
+        grow.addWidget(self.game_edit, 1)
+        grow.addWidget(btn_pick)
+        grow.addWidget(btn_auto)
+        v.addLayout(grow)
 
         bar = QtWidgets.QHBoxLayout()
         self.search = QtWidgets.QLineEdit()
@@ -214,13 +236,51 @@ class Main(QtWidgets.QMainWindow):
         self._last_out: Path | None = None
 
     # ---------------- 数据 ----------------
+    def _save_game(self, value: str | None):
+        state = load_ui_state()
+        if value:
+            state["game_root"] = value
+        else:
+            state.pop("game_root", None)
+        save_ui_state(state)
+        #: 内核配置同步持久化（与编辑器共用一份选择）；内核不在就只落 ui_state。
+        try:
+            from ba_mod_maker.core.assets.game import set_user_game_root  # noqa: PLC0415 -- 内核可选
+            set_user_game_root(value)
+        except ImportError:
+            pass
+
+    def _pick_game(self):
+        start = self.game_edit.text().strip() or str(self.game or "")
+        chosen = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "选游戏安装目录（含 BrokenArrow.exe）", start)
+        if not chosen:
+            return
+        g = core.game_root(chosen)
+        if g is None:
+            self._log("✗ 不是游戏目录（缺 BrokenArrow.exe）：" + chosen)
+            return
+        self.game = g
+        self.game_edit.setText(str(g))
+        self._save_game(str(g))
+        self._log("游戏：" + str(g))
+        self._load_rows()
+
+    def _auto_game(self):
+        self._save_game(None)
+        self.game = core.game_root(None)
+        self.game_edit.setText(str(self.game or ""))
+        self._log("游戏（自动发现）：" + (str(self.game) if self.game else "✗ 找不到"))
+        if self.game:
+            self._load_rows()
+
     def _startup(self):
         ok = bool(self.repo and self.game)
         self._log("仓库：" + (str(self.repo) if self.repo else "✗ 找不到"))
         self._log("游戏：" + (str(self.game) if self.game else "✗ 找不到"))
         self._log("Blender：" + str(core.find_blender() or "✗ 找不到"))
         if not ok:
-            self.status.showMessage("环境不全，见上面日志（可以设 BA_GAME / BA_REPO）")
+            self.status.showMessage("环境不全，见上面日志（游戏可用顶栏「选择…/自动」，或设 BA_GAME / BA_REPO）")
             return
         self._load_rows()
 

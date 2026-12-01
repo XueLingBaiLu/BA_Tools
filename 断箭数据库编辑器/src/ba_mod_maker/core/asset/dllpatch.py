@@ -679,7 +679,14 @@ class PatchStatus:
 
     @property
     def can_apply(self) -> bool:
-        return self.state is PatchState.NOT_INSTALLED
+        # ★ 2026-12-01：未知版本（游戏刚更新）也允许点“打补丁”——apply 会走 autoport
+        #   从这份 DLL 自己的元数据重推整张表（约 10 秒，全闸不过才拒）。
+        #   ⛔ 这不是放宽版本闸：推不出安全表时 apply 一样拒绝，force 也越不过。
+        return self.state in (
+            PatchState.NOT_INSTALLED,
+            PatchState.MODIFIED,
+            PatchState.NO_BACKUP,
+        )
 
     @property
     def can_restore(self) -> bool:
@@ -1083,11 +1090,52 @@ def _ensure_game_dir_writable(directory: str | Path) -> None:
         raise _permission_error(path, exc) from exc
 
 
+def resolve_build(game_root: str | Path, *, st: PatchStatus | None = None) -> tuple[Build, str]:
+    """拿到「当前 DLL 能用」的地址表：已知版本直接查表，未知版本走 autoport 现推。
+
+    返回 ``(build, note)``，note 是给人看的一句（自动重定位时非空）。
+    推不出来 ⇒ :class:`UserFacingError`（调用方不许带病写盘）。
+    """
+    st = status(game_root) if st is None else st
+    if st.state is PatchState.MISSING:
+        raise UserFacingError(
+            f"找不到 {st.dll}",
+            hint="确认选的是游戏根目录（含 BrokenArrow.exe 的那一层）",
+        )
+    # 已认出来的版本（原版/我们打的补丁）：直接用，不重推。
+    if st.state in (PatchState.NOT_INSTALLED, PatchState.PATCHED) and st.build is not None:
+        return st.build, ""
+    known = build_for_sha(st.dll_sha256)
+    if known is not None:
+        return known, ""
+    from ba_mod_maker.core.asset import autoport
+    from ba_mod_maker.core.asset.il2cpp_index import UnsupportedMetadataError
+
+    metadata = (
+        st.game_root / "BrokenArrow_Data" / "il2cpp_data" / "Metadata" / "global-metadata.dat"
+    )
+    try:
+        build, rep = autoport.derive(st.dll, metadata)
+    except (autoport.AutoportError, UnsupportedMetadataError, OSError, ValueError) as exc:
+        known_labels = "、".join(b.label for b in BUILDS)
+        raise UserFacingError(
+            "当前 DLL 不是本工具已知的原版",
+            hint=(
+                f"本工具还不认识这一版（认得的：{known_labels}）—— 自动重定位也没能推出安全地址表："
+                f"{exc}。⛔ 不要手工改字节。（`--force` 也越不过这道闸。）"
+                "要先用起来：还原本工具打过的补丁，或走 Steam 校验完整性。"
+            ),
+            got=st.dll_sha256[:16],
+        ) from exc
+    return build, f"（新版自动重定位：{len(rep)} 条尺子全过）"
+
+
 def apply(
     game_root: str | Path,
     *,
     force: bool = False,
     check_game_running: bool = True,
+    build: Build | None = None,
 ) -> str:
     """打补丁。返回一句人话的结果摘要。
 
@@ -1126,29 +1174,15 @@ def apply(
     #    autoport 从这份 DLL 自己的元数据重新推出整张表并全闸通过（2026-11-26）。
     #    两条路都不行就拒绝，`force` 也不许绕过 —— 拿旧版本的地址打新版本的 DLL，
     #    11 个地址会全部指到别的函数上（这是真打坏过 DLL 的那个口子）。
-    build = build_for_sha(st.dll_sha256)
-    auto_note = ""
-    if build is None:
-        from ba_mod_maker.core.asset import autoport
-        from ba_mod_maker.core.asset.il2cpp_index import UnsupportedMetadataError
-
-        metadata = (
-            st.game_root / "BrokenArrow_Data" / "il2cpp_data" / "Metadata" / "global-metadata.dat"
-        )
-        try:
-            build, rep = autoport.derive(st.dll, metadata)
-        except (autoport.AutoportError, UnsupportedMetadataError, OSError, ValueError) as exc:
-            known = "、".join(b.label for b in BUILDS)
+    if build is not None:
+        if build.orig_sha256 != st.dll_sha256:
             raise UserFacingError(
-                "当前 DLL 不是本工具已知的原版",
-                hint=(
-                    f"本工具还不认识这一版（认得的：{known}）—— 自动重定位也没能推出安全地址表："
-                    f"{exc}。⛔ 不要手工改字节。（`--force` 也越不过这道闸。）"
-                    "要先用起来：还原本工具打过的补丁，或走 Steam 校验完整性。"
-                ),
-                got=st.dll_sha256[:16],
-            ) from exc
-        auto_note = f"（新版自动重定位：{len(rep)} 条尺子全过）"
+                "传入的地址表与当前 DLL 不匹配",
+                hint="内部调用错误：resolve_build() 的结果必须对应当前盘上的 DLL。",
+            )
+        auto_note = ""
+    else:
+        build, auto_note = resolve_build(game_root, st=st)
 
     # ★ 2026-11-10：只动补丁那 4 段（合计 286 字节），不再整包读/写/拷。
     #   备份也换成**反向 Δ**（AGENTS 的口径：⛔ 不拷整包当备份）。

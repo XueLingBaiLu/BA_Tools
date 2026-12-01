@@ -7,12 +7,19 @@
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Iterator
 from pathlib import Path
+
+from ba_mod_maker.paths import read_config, write_config
 
 #: 环境变量覆盖，优先级最高（多份安装 / 非默认盘符）。
 ENV_VAR = "BA_MOD_MAKER_GAME"
+#: 第二环境变量接缝（提取器旧口径；与 ENV_VAR 同语义，设了但无效 ⇒ None）。
+ENV_VAR_ALT = "BA_GAME"
 
-#: 游戏根目录候选。顺序即探测顺序。
+#: 游戏根目录**固定候选** —— 分发口径 2026-12-01 起降为**最后兜底**：
+#: 先走 用户选择（config）→ Steam 自动发现（注册表 + libraryfolders.vdf 全部库）。
 CANDIDATES: tuple[Path, ...] = (
     Path(r"D:\Steam\steamapps\common\broken_arrow"),
     Path(r"C:\Program Files (x86)\Steam\steamapps\common\broken_arrow"),
@@ -20,6 +27,80 @@ CANDIDATES: tuple[Path, ...] = (
     Path(r"E:\SteamLibrary\steamapps\common\broken_arrow"),
     Path(r"F:\SteamLibrary\steamapps\common\broken_arrow"),
 )
+
+#: 游戏在 Steam 库里的目录名（steamapps/common/<这个>）。
+STEAM_APP_DIRNAME = "broken_arrow"
+
+
+def _vdf_libraries(steam_root: Path) -> list[Path]:
+    """steamapps/libraryfolders.vdf 里的全部库路径（VDF 的 "path" 值，\\\\ 转义还原）。"""
+    try:
+        text = (steam_root / "steamapps" / "libraryfolders.vdf").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [Path(m.group(1).replace("\\\\", "\\"))
+            for m in re.finditer(r'"path"\s*"([^"]+)"', text)]
+
+
+def steam_install_paths() -> list[Path]:
+    """Steam 库根列表：注册表（HKCU/HKLM SteamPath/InstallPath）＋各根的 libraryfolders.vdf。
+
+    注册表值可能是 `d:/steam` 这种正斜杠小写形状（A 机实测）—— 统一归一。
+    ⛔ 不猜盘符：注册表/VDF 读不到就返回空，交给固定候选兜底。
+    """
+    roots: list[Path] = []
+    if os.name == "nt":
+        import winreg
+
+        queries = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Valve\Steam", "InstallPath"),
+        )
+        for hive, sub, value in queries:
+            try:
+                with winreg.OpenKey(hive, sub) as key:
+                    raw, _ = winreg.QueryValueEx(key, value)
+            except OSError:
+                continue
+            if raw:
+                roots.append(Path(str(raw).replace("/", "\\")))
+    libs: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        for lib in (root, *_vdf_libraries(root)):
+            key = str(lib).lower()
+            if key not in seen:
+                seen.add(key)
+                libs.append(lib)
+    return libs
+
+
+def steam_game_candidates() -> list[Path]:
+    """每个 Steam 库 → steamapps/common/broken_arrow（是不是游戏根由调用方验）。"""
+    return [lib / "steamapps" / "common" / STEAM_APP_DIRNAME for lib in steam_install_paths()]
+
+
+def user_game_root() -> Path | None:
+    """用户在 GUI 里选定的游戏根（config.json 持久化）；没选过 ⇒ None。"""
+    raw = read_config().get("game_root")
+    return Path(str(raw)) if raw else None
+
+
+def set_user_game_root(path: str | Path | None) -> None:
+    """持久化用户选择（None = 清除，回到自动发现）。GUI 的「选择游戏目录」写这里。"""
+    write_config(game_root=str(path) if path else None)
+
+
+def _game_candidates() -> Iterator[Path]:
+    """发现顺序：用户选择 → Steam 自动发现 → 固定候选（最后兜底）。env 在调用方先处理。"""
+    chosen = user_game_root()
+    if chosen is not None:
+        yield chosen
+    yield from steam_game_candidates()
+    yield from CANDIDATES
 
 #: Addressables 的 bundle 目录（相对游戏根）。
 AA_SUBDIR = Path("BrokenArrow_Data") / "StreamingAssets" / "aa" / "PC"
@@ -57,12 +138,17 @@ def is_game_root(path: Path) -> bool:
 
 
 def find_game_root() -> Path | None:
-    """定位游戏安装目录。找不到返回 None（**不是错误**）。"""
-    override = os.environ.get(ENV_VAR)
-    if override:
-        candidate = Path(override)
-        return candidate if is_game_root(candidate) else None
-    for candidate in CANDIDATES:
+    """定位游戏安装目录。找不到返回 None（**不是错误**）。
+
+    顺序：env（BA_MOD_MAKER_GAME / BA_GAME，严格）→ 用户 GUI 选择（持久化）
+    → Steam 自动发现（注册表 + libraryfolders.vdf）→ 固定候选兜底。
+    """
+    for var in (ENV_VAR, ENV_VAR_ALT):
+        override = os.environ.get(var)
+        if override:
+            candidate = Path(override)
+            return candidate if is_game_root(candidate) else None
+    for candidate in _game_candidates():
         if is_game_root(candidate):
             return candidate
     return None
@@ -204,12 +290,16 @@ def is_game_root_for_db(path: Path) -> bool:
 
 
 def find_game_root_for_db() -> Path | None:
-    """定位数据库通道要用的游戏根。找不到返回 `None`（**不是错误**，由调用方弹选择框）。"""
-    override = os.environ.get(ENV_VAR)
-    if override:
-        candidate = Path(override)
-        return candidate if is_game_root_for_db(candidate) else None
-    for candidate in CANDIDATES:
+    """定位数据库通道要用的游戏根。找不到返回 `None`（**不是错误**，由调用方弹选择框）。
+
+    发现顺序与 :func:`find_game_root` 同一份（用户选择 → Steam → 固定兜底），判据更宽。
+    """
+    for var in (ENV_VAR, ENV_VAR_ALT):
+        override = os.environ.get(var)
+        if override:
+            candidate = Path(override)
+            return candidate if is_game_root_for_db(candidate) else None
+    for candidate in _game_candidates():
         if is_game_root_for_db(candidate):
             return candidate
     return None

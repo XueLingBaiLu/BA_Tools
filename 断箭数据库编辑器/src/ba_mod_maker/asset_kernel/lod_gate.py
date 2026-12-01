@@ -57,12 +57,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
-import os
-# 工作根：数据已移出仓（2026-11-09，统一入口）。
-# 默认 D:\断箭模组制作\_work_db；换机器/换位置用环境变量 BA_WORK_ROOT 覆盖。
-WORK = Path(os.environ.get("BA_WORK_ROOT") or r"D:\断箭模组制作\_work_db")
+from ba_mod_maker.paths import work_root
+
+# 工作根：用户级 %LOCALAPPDATA%\BA_ModMaker（分发口径 2026-12-01，单份出处 paths.work_root）；
+# 换机器/换位置用环境变量 BA_WORK_ROOT 覆盖（开发机指回旧数据目录）。
+WORK = work_root()
 
 #: 黄牌带（照游戏原版的分位数给；⛔ 只当提醒，不当红档）
 BAND = {"LOD0->LOD1": (0.2843, 1.0), "LOD1->LOD2": (0.1867, 1.0)}

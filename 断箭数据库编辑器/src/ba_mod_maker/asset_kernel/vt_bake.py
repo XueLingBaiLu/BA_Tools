@@ -125,7 +125,15 @@ KILL_GRACE = 60.0
 #: 默认的 Unity 编辑器 —— **与游戏同代**（1.2.1 = Unity 6000.3.24f1；用户 2026-10-17
 #: 「默认值写新代」，kb/42 §4 C13）。旧代 2022.3.62f3c1 只留给历史对拍件，⛔ 不再是默认值：
 #: 拿 2022.3 的编辑器去开 Unity 6 的尺子工程必然失败。
+#: 分发口径 2026-12-01：这个字面量降为**最后兜底**；发现走 unity_default()（单份）。
 DEFAULT_UNITY = Path(r"D:\Unity\6000.3.24f1\Editor\Unity.exe")
+
+
+def unity_default() -> Path:
+    """Unity.exe 发现单份：env BA_UNITY_EDITOR/UNITBUILD_UNITY_EXE → Hub → 固定兜底。"""
+    from ba_mod_maker.core.assets.unity_locate import find_unity_editor  # noqa: PLC0415 -- 定位只有一份
+
+    return find_unity_editor() or DEFAULT_UNITY
 #: 默认的 Player 落点（**必须 ASCII**：非 ASCII 路径下 Granite 打不开烘好的池子，
 #: tools/unity_vtplayer.py 文件头那条 A/B 实测）
 DEFAULT_PLAYER_DIR = Path(os.environ.get("SYSTEMDRIVE", "C:") + "\\vtbake_player")
@@ -1579,11 +1587,11 @@ def plan_bake(
         level_problems = []
 
     if unity_argv is None:
-        exe = Path(unity) if unity else DEFAULT_UNITY
+        exe = Path(unity) if unity else unity_default()
         if not exe.is_file():
             raise AssetError(
                 f"找不到 Unity 编辑器：{exe}",
-                hint="--unity 指到 Unity.exe（例 D:\\Unity\\6000.3.24f1\\Editor\\Unity.exe）",
+                hint="--unity 指到 Unity.exe，或设 BA_UNITY_EDITOR（自动发现走 Unity Hub 安装位）",
             )
         argv: tuple[str, ...] = (str(exe),)
     else:

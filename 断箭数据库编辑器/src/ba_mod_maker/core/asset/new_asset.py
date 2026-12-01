@@ -68,7 +68,7 @@ from ba_mod_maker.asset_kernel.container_addr import resolve_container_path
 from ba_mod_maker.core.asset import dbzip, dllpatch, external_db, ufs
 from ba_mod_maker.core.assets import game as game_mod
 from ba_mod_maker.core.assets.catalog_bin import looks_like_catalog_bin
-from ba_mod_maker.core.errors import AssetError
+from ba_mod_maker.core.errors import AssetError, UserFacingError
 
 # ★ 1.2.1：catalog 换成了二进制（Addressables BinaryStorageBuffer）。判别位只需要 magic，
 #   所以这里只 import 判别函数；写侧实现按需在函数内 import（对 1.2.0 那条路是死代码）。
@@ -2002,18 +2002,14 @@ def run_add(
             f"找不到 {status.dll}",
             hint="--game 要指游戏安装目录（含 GameAssembly.dll 那一层）。",
         )
-    if status.state is dllpatch.PatchState.NO_BACKUP and not force_dll:
-        raise AssetError(
-            f"{dllpatch.DLL_NAME} 被改过、而且游戏根目录里没有任何备份",
-            hint="这种现场打不了补丁（也回不去）。用 Steam 校验完整性把 DLL 换回原版；"
-            "⛔ 别手工改字节，等本工具补上这一版的地址表。",
-        )
-    if status.state is dllpatch.PatchState.MODIFIED and not force_dll:
-        raise AssetError(
-            f"当前 {dllpatch.DLL_NAME} 不是本工具已知的原版（地址表可能已失效）",
-            hint="用 Steam 校验完整性把 DLL 换回原版，或等本工具补上这一版的地址表；"
-            "⛔ 别手工改字节。",
-        )
+    # ★ 2026-12-01：游戏更新后 DLL 的 sha256 必然变 —— 不再要求“地址表已收录”。
+    #   未知版本先走 autoport 自动重定位；推不出来就在**写任何东西之前**报错。
+    resolved_build = None
+    if status.state is not dllpatch.PatchState.PATCHED:
+        try:
+            resolved_build, _auto_note = dllpatch.resolve_build(root, st=status)
+        except UserFacingError as exc:
+            raise AssetError(str(exc), hint=exc.hint) from exc
 
     report = AddReport(plan=plan, dry_run=False)
     label = f"资产新增 {plan.key}（{plan.unit}）"
@@ -2068,7 +2064,10 @@ def run_add(
             report.dll_line = "本来就打着（**不是本单打的**）—— 本单不负责撤它，restore 只会印状态"
         else:
             report.dll_line = dllpatch.apply(
-                root, force=force_dll, check_game_running=check_game_running
+                root,
+                force=force_dll,
+                check_game_running=check_game_running,
+                build=resolved_build,
             )
             report.dll_applied = True
     except BaseException as exc:  # 出事必须用补丁撤回，且**不许吞**（所以捕 BaseException）

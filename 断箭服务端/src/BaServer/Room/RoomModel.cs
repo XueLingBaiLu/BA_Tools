@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using GalaxyCoreCommon;
 using NetworkCommon.Enums;
 using NetworkCommon.Messages.Clients;
 using NetworkCommon.Messages.Game;
@@ -35,6 +36,16 @@ public static class RoomModel
         };
     }
 
+    // 深拷贝一份并把 ClientId 归零（客户端按“0=本人”解析 202 里的 ShortDeck）。
+    private static ClientShortDeck ZeroId(ClientShortDeck sd)
+    {
+        if (sd == null) return null;
+        var copy = BaseMessage.Deserialize<ClientShortDeck>(sd.Serialize());
+        if (copy == null) return null;
+        copy.ClientId = 0;
+        return copy;
+    }
+
     public static RoomState Build(int hostId, IReadOnlyList<BaClient> roster, int seed, long fightId, RoomStatus status,
         ScenarioMeta meta = null, Map map = null, LobbyType lt = LobbyType.Skirmish, List<BaProto.Wire.MatchBot> bots = null)
     {
@@ -49,6 +60,9 @@ public static class RoomModel
         foreach (var c in roster)
         {
             if (!teams.TryGetValue(c.Team, out var t)) continue;
+            // 1.3.0：202 的 ShortDeck.ClientId 不能带服务端改写值（我们在大厅把它设成发送者 id）；
+            //   客户端按“0=本人”解析，非 0 会 Deck set to:null。字段保留（顶部 HUD 要读），只把 id 归零。
+            var sd0 = ZeroId(c.ShortDeck);
             t.Clients[c.Id] = new ClientInfo
             {
                 Id = c.Id,
@@ -58,8 +72,8 @@ public static class RoomModel
                 SlotIdx = (byte)c.Slot,
                 SpectatorMode = c.SpectatorMode,   // ★ 随 match.bin 交接（旧恒 NotDefined 会丢观战标记，客户端进战斗判错身份）
                 AccessLevel = AccessLevel.Player,
-                Country = Country.Random,
-                ShortDeck = c.ShortDeck ?? new ClientShortDeck { ClientId = c.Id, Country = Country.Random },
+                Country = sd0 != null ? sd0.Country : Country.Random,
+                ShortDeck = sd0,
                 Online = true,
             };
             if (c.Slot >= 0 && c.Slot < t.Slots.Length)
@@ -68,8 +82,8 @@ public static class RoomModel
                 {
                     ClientId = c.Id,
                     Status = LobbySlotStatus.Occupied,
-                    Country = Country.Random,
-                    ClientShortDeck = c.ShortDeck ?? new ClientShortDeck { ClientId = c.Id, Country = Country.Random },
+                    Country = sd0 != null ? sd0.Country : Country.Random,
+                    ClientShortDeck = sd0,
                 };
             }
         }

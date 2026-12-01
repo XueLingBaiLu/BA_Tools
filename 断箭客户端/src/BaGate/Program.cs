@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -33,11 +34,17 @@ internal sealed class Options
     public string LogPath = "";
     // G1：每机一个 gate，--token 区分身份（auth Id 与 hail 同 token 同 FNV ⇒ 座位/NRE 口径一致）。
     public string Token = "local-dev-token";
+    public bool TokenExplicit = false;   // 只有显式 --token 才锁定；否则官方不可用时用本机持久 token（两机不撞）
+    public bool LocalTokenReady = false;
     // G3：跨机活厅查询口（服务器机 BaServer lobby 的 HttpStatus）。
     public int StatusPort = 5001;
     // hybrid（2026-11-30 用户裁定）：账号类转发官方、房间类自答。
     public bool OfficialAuth = false;
     public string OfficialBase = "https://gate-china.brokenarrowgame.store";
+    // ★ 2026-12-01 官方 EAC 维护实测：官方 auth 502 ⇒ 客户端进不了多人 ⇒ 建不了房。
+    //   房间流程（hail/22/24/27/150）全在本地 BaServer，不依赖官方 ⇒ 官方不可用时本地兜底，照常建房。
+    public bool OfficialFallback = true;
+    public int OfficialTimeoutMs = 15000;   // 官方连不上时最多等这么久再兜底（5s 太短：官方 auth 常 6~10s，会误判成维护期、全变本地 Player）
     public string StateDir = "";
 }
 
@@ -115,6 +122,10 @@ internal static class Router
         if (IsUserItems(n)) return (200, "user_items", ItemsJson(), JsonType);
         if (IsUserAb(n)) return (200, "user_ab", "[]", JsonType);
         if (IsUserRoot(n, out int uid)) return (200, "user_info", JsonSerializer.Serialize(UserObject(uid)), JsonType);
+        // ★ 2026-12-01：客户端会用 SteamID64（>int32）查用户；旧版落到 unknown_null ⇒
+        //   NetworkUserService.FillUserEmptyCustomization(null) NRE（20:37 真机日志）。
+        //   返回一个完整 RestUserInfo 形状（id=0，steamId=原串），不再给 null。
+        if (IsSteamUser(n, out string steamId)) return (200, "user_info_steam", JsonSerializer.Serialize(SteamUserObject(steamId)), JsonType);
         if (Ends(n, "/user")) return (200, "user_list", "[]", JsonType);
         if (Contains(n, "/config/")) return (200, "json_null", "null", JsonType);
         if (Contains(n, "/triggers")) return (200, "triggers", TriggersJson(), JsonType);
@@ -144,6 +155,26 @@ internal static class Router
         { "id", id },
         { "name", "Player" + id.ToString(CultureInfo.InvariantCulture) },
         { "steamId", "76561197960287930" },
+        { "cst", new Dictionary<string, object> { { "Avatar", 0 } } },
+        { "lvl", 100 }, { "rt", 1500.0 }, { "rk", -1 }, { "rtgms", 5 },
+        { "marketId", "local" }, { "marketType", 0 },
+    };
+
+    // 非 int32 的用户 id（SteamID64 等）：仍给完整 RestUserInfo 形状，id 用 0，steamId 原样。
+    private static bool IsSteamUser(string n, out string steamId)
+    {
+        steamId = null;
+        var m = System.Text.RegularExpressions.Regex.Match(n, @"^/user/(\d{11,})$");
+        if (!m.Success) return false;
+        steamId = m.Groups[1].Value;
+        return true;
+    }
+
+    private static Dictionary<string, object> SteamUserObject(string steamId) => new()
+    {
+        { "id", 0 },
+        { "name", "Player" + steamId },
+        { "steamId", steamId },
         { "cst", new Dictionary<string, object> { { "Avatar", 0 } } },
         { "lvl", 100 }, { "rt", 1500.0 }, { "rk", -1 }, { "rtgms", 5 },
         { "marketId", "local" }, { "marketType", 0 },
@@ -183,9 +214,9 @@ internal static class Router
     {
         var server = new Dictionary<string, object> { { "i", 0 }, { "n", o.LobbyPort }, { "p", o.LobbyHost }, { "h", 0 } };
         var lobbies = new Dictionary<string, object>();
-        var info = FetchLobby(o);
-        if (info != null && (int)info["current"] > 0)
+        foreach (var info in FetchLobbies(o))
         {
+            if ((int)info["current"] <= 0) continue;
             // a=LobbyId b=name c=max d=current e=type f=IsPrivate(0=公开可见) g=haspwd h=removed i=ServerID
             lobbies[info["id"].ToString()] = new Dictionary<string, object>
             {
@@ -196,23 +227,26 @@ internal static class Router
         return JsonSerializer.Serialize(new Dictionary<string, object> { { "s", new object[] { server } }, { "l", lobbies } });
     }
 
-    // 拉服务器机活厅（跨机）。失败/无厅返回 null（l 空表，客户端浏览器无房）。
-    private static Dictionary<string, object> FetchLobby(Options o)
+    // 拉服务器机活厅（跨机，多厅数组 2026-12-01）。失败/无厅返回空表（l 空表，客户端浏览器无房）。
+    private static List<Dictionary<string, object>> FetchLobbies(Options o)
     {
+        var list = new List<Dictionary<string, object>>();
         try
         {
             using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
             string json = http.GetStringAsync("http://" + o.LobbyHost + ":" + o.StatusPort + "/lobby-status").GetAwaiter().GetResult();
             using var doc = System.Text.Json.JsonDocument.Parse(json);
-            var r = doc.RootElement;
-            return new Dictionary<string, object>
-            {
-                { "id", r.GetProperty("id").GetInt32() }, { "name", r.GetProperty("name").GetString() },
-                { "type", r.GetProperty("type").GetInt32() }, { "max", r.GetProperty("max").GetInt32() },
-                { "current", r.GetProperty("current").GetInt32() },
-            };
+            if (doc.RootElement.TryGetProperty("s", out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                foreach (var r in arr.EnumerateArray())
+                    list.Add(new Dictionary<string, object>
+                    {
+                        { "id", r.GetProperty("id").GetInt32() }, { "name", r.GetProperty("name").GetString() },
+                        { "type", r.GetProperty("type").GetInt32() }, { "max", r.GetProperty("max").GetInt32() },
+                        { "current", r.GetProperty("current").GetInt32() },
+                    });
         }
-        catch { return null; }
+        catch { }
+        return list;
     }
 }
 
@@ -242,15 +276,21 @@ internal static class Program
                 case "--lobby-host": o.LobbyHost = args[++i]; break;
                 case "--lobby-port": o.LobbyPort = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--log": o.LogPath = args[++i]; break;
-                case "--token": o.Token = args[++i]; break;
+                case "--token": o.Token = args[++i]; o.TokenExplicit = true; break;
                 case "--status-port": o.StatusPort = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--official-auth": o.OfficialAuth = true; break;
                 case "--official-base": o.OfficialBase = args[++i]; break;
+                case "--official-timeout-ms": o.OfficialTimeoutMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--no-official-fallback": o.OfficialFallback = false; break;
                 case "--state-dir": o.StateDir = args[++i]; break;
             }
         }
         if (string.IsNullOrEmpty(o.StateDir))
-            o.StateDir = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "state");
+        {
+            // 2026-12-01：默认 exe 旁（旧 6 级上溯在浅 release 目录落 D:\ 被拒，auth-map 丢）。
+            string ov = Environment.GetEnvironmentVariable("BA_STATE_DIR");
+            o.StateDir = string.IsNullOrEmpty(ov) ? Path.Combine(AppContext.BaseDirectory, "state") : ov;
+        }
         if (string.IsNullOrEmpty(o.LogPath))
             o.LogPath = Path.Combine(AppContext.BaseDirectory, "logs", "gate-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Environment.ProcessId + ".log");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(o.LogPath)));
@@ -263,7 +303,9 @@ internal static class Program
         var app = builder.Build();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
         app.Run(ctx => Handle(ctx, o));
-        Log("BaGate listening on http://127.0.0.1:" + o.Port + o.Prefix + " (lobby " + o.LobbyHost + ":" + o.LobbyPort + ")");
+        Log("BaGate listening on http://127.0.0.1:" + o.Port + o.Prefix + " (lobby " + o.LobbyHost + ":" + o.LobbyPort + ")"
+            + " official-auth=" + (o.OfficialAuth ? "on" : "off") + " fallback=" + (o.OfficialFallback ? "on" : "off")
+            + (o.OfficialAuth ? " base=" + o.OfficialBase : ""));
         app.RunAsync().GetAwaiter().GetResult();
         return 0;
     }
@@ -280,8 +322,23 @@ internal static class Program
         string hs = req.Headers["X-Handshake"].ToString();
         if (o.OfficialAuth && Router.IsAccountRoute(Router.Normalize(rawPath, o.Prefix)))
         {
-            await ProxyOfficial(ctx, o, rawPath);
-            return;
+            string n = Router.Normalize(rawPath, o.Prefix);
+            bool isAuthLogin = n.IndexOf("/auth/v2/", StringComparison.OrdinalIgnoreCase) >= 0;
+            // ★ 2026-12-01：官方 auth 超时/失败后本地 token 只对本地有效；若后续 /user、/triggers 还转官方，
+            //   官方会 401/null ⇒ NetworkUserService.FillUserEmptyCustomization(null) NRE（20:37 真机）。
+            //   ⇒ 一旦本地兜底，账号类路由全部本地答；只保留 /auth/v2/* 继续试官方以恢复。
+            if (!_localAuth || isAuthLogin)
+            {
+                if (await ProxyOfficial(ctx, o, rawPath)) return;
+                if (rawPath.IndexOf("/auth/", StringComparison.OrdinalIgnoreCase) >= 0) EnsureLocalToken(o);
+                _localAuth = true;
+                Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " PROXY FALLBACK " + req.Method + " " + rawPath + " (local auth mode on)");
+            }
+            else
+            {
+                if (n.IndexOf("/auth/", StringComparison.OrdinalIgnoreCase) >= 0) EnsureLocalToken(o);
+                Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " LOCAL AUTH MODE " + req.Method + " " + rawPath);
+            }
         }
         var ans = Router.Route(req.Method, rawPath, o);
         byte[] payload = Encoding.UTF8.GetBytes(ans.body ?? "");
@@ -295,8 +352,9 @@ internal static class Program
     }
 
     // hybrid：账号类请求原样转发官方（method/path+query/body/关键头），回官方响应。
+    // 官方不可用（连不上/超时/5xx）⇒ 返回 false，由 Handle 走本地兜底（房间流程不依赖官方）。
     // auth 成功时记 token→官方Id 表，供 BaServer OnGalaxyConnect 取真实 Id（座位/NRE 口径）。
-    private static async Task ProxyOfficial(HttpContext ctx, Options o, string rawPath)
+    private static async Task<bool> ProxyOfficial(HttpContext ctx, Options o, string rawPath)
     {
         var req = ctx.Request;
         // 客户端两槽前缀（API 6x / GATE 5x）都要剥掉，官方只认真实路径（16:4x 真机：5x 带前缀转发失败）
@@ -304,7 +362,10 @@ internal static class Program
         string url = o.OfficialBase.TrimEnd('/') + clean + req.QueryString;
         try
         {
-            using var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
+            using var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
+            {
+                Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, o.OfficialTimeoutMs)),
+            };
             using var msg = new System.Net.Http.HttpRequestMessage(new System.Net.Http.HttpMethod(req.Method), url);
             if (req.ContentLength > 0 || req.Headers.TransferEncoding.Count > 0)
             {
@@ -317,27 +378,75 @@ internal static class Program
             foreach (var h in new[] { "X-Handshake", "Accept", "User-Agent", "Authorization", "Cookie", "token" })
                 if (!string.IsNullOrEmpty(req.Headers[h].ToString())) msg.Headers.TryAddWithoutValidation(h, req.Headers[h].ToString());
             using var resp = await http.SendAsync(msg);
+            int code = (int)resp.StatusCode;
+            // 5xx = 官方自己挂了（维护中 502/503）：不把错误页塞给客户端，转本地兜底。
+            if (o.OfficialFallback && code >= 500)
+            {
+                Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " PROXY UNAVAILABLE " + req.Method + " " + rawPath + " -> " + code);
+                return false;
+            }
             byte[] body = await resp.Content.ReadAsByteArrayAsync();
-            ctx.Response.StatusCode = (int)resp.StatusCode;
+            ctx.Response.StatusCode = code;
             string ct = resp.Content.Headers.ContentType?.ToString();
             if (!string.IsNullOrEmpty(ct)) ctx.Response.ContentType = ct;
             if (resp.Headers.TryGetValues("X-Handshake", out var hsv)) ctx.Response.Headers["X-Handshake"] = string.Join("", hsv);
             else if (!string.IsNullOrEmpty(req.Headers["X-Handshake"].ToString())) ctx.Response.Headers["X-Handshake"] = req.Headers["X-Handshake"].ToString();
             ctx.Response.ContentLength = body.Length;
             if (body.Length > 0) await ctx.Response.Body.WriteAsync(body);
-            Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " PROXY " + req.Method + " " + rawPath + " -> " + (int)resp.StatusCode + " " + body.Length + "B");
-            if (rawPath.IndexOf("/auth/v2/", StringComparison.OrdinalIgnoreCase) >= 0 && (int)resp.StatusCode == 200)
+            Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " PROXY " + req.Method + " " + rawPath + " -> " + code + " " + body.Length + "B");
+            if (rawPath.IndexOf("/auth/v2/", StringComparison.OrdinalIgnoreCase) >= 0 && code == 200)
                 TryRecordAuth(body, o);
+            return true;
         }
         catch (Exception ex)
         {
             Log("PROXY FAIL " + rawPath + " " + ex.Message);
+            if (o.OfficialFallback) return false;
             ctx.Response.StatusCode = 502;
+            return true;
+        }
+    }
+
+    // 官方 auth 不可用时的本机身份：首次生成并持久化到 state\local-token.txt。
+    // 两台机各自生成 ⇒ token/id 不撞（都退回 local-dev-token 会让服务端把第二人当同一 id）。
+    // 前缀带本机机器名哈希：整目录复制到另一台机时，旧 token 不匹配本机 ⇒ 自动重生成（防复制撞 id）。
+    private static readonly object _tokenLock = new object();
+    // true = 当前处于本地 auth 兜底模式：账号类路由一律本地答，只让 /auth/v2/* 继续试官方恢复。
+    private static volatile bool _localAuth;
+    private static string MachineTag()
+    {
+        byte[] h = SHA256.HashData(Encoding.UTF8.GetBytes(Environment.MachineName ?? ""));
+        return Convert.ToHexString(h).Substring(0, 8).ToLowerInvariant();
+    }
+    private static void EnsureLocalToken(Options o)
+    {
+        if (o.TokenExplicit || o.LocalTokenReady) return;
+        lock (_tokenLock)
+        {
+            if (o.LocalTokenReady) return;
+            string path = Path.Combine(o.StateDir, "local-token.txt");
+            string prefix = "local-" + MachineTag() + "-";
+            string token = null;
+            try { if (File.Exists(path)) token = File.ReadAllText(path).Trim(); }
+            catch (Exception ex) { Log("local token read: " + ex.Message); }
+            bool valid = !string.IsNullOrEmpty(token) && token.Length <= 64
+                && token.StartsWith(prefix, StringComparison.Ordinal)
+                && token.IndexOfAny(new[] { ' ', '\t', '\r', '\n', '/', '\\' }) < 0;
+            if (!valid)
+            {
+                token = prefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
+                try { Directory.CreateDirectory(o.StateDir); File.WriteAllText(path, token); }
+                catch (Exception ex) { Log("local token write: " + ex.Message); }
+            }
+            o.Token = token;
+            o.LocalTokenReady = true;
+            Log("local token ready id=" + BaProto.PlayerIds.FromToken(token) + " file=" + path);
         }
     }
 
     private static void TryRecordAuth(byte[] body, Options o)
     {
+        _localAuth = false;   // 官方 auth 200 ⇒ 退出本地兜底模式，账号路由恢复转发
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(body);

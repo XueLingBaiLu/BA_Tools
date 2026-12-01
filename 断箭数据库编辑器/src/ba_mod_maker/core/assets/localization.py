@@ -480,6 +480,12 @@ def load_localization(
             table = read_bundle_entries(bundle, language=language)
         except BundleUnavailableError as exc:
             note = f"没装 UnityPy，读不了本地化包（{exc}）"
+        except ImportError as exc:
+            # ★ 2026-12-01 实测：冻结包里 UnityPy 本体在、`UnityPy.resources` 数据包没打进去，
+            #   `importlib.resources.files("UnityPy.resources")` 抛 ModuleNotFoundError，
+            #   一路穿到 GUI 的卡片构造（用户报「加载不出来 data.unity3d」）。
+            #   本函数的契约是**绝不抛**：读不到就退内置降级名，并在 note 里写清原因。
+            note = f"本地化包读不了（UnityPy 资源缺失：{exc}）"
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             note = f"本地化包读失败：{exc}"
         else:

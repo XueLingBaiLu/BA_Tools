@@ -64,19 +64,25 @@ class UnityBuildError(AssetError):
 
 
 def unity_exe_default() -> Path:
-    """Unity 可执行（环境变量 `UNITBUILD_UNITY_EXE` 可覆盖；默认见规格 §1）。"""
+    """Unity 可执行：env UNITBUILD_UNITY_EXE / BA_UNITY_EDITOR → Hub 发现 → 固定兜底。
+
+    发现单份在 `unity_locate.find_unity_editor`（⛔ 别处不再写第二份搜索）。
+    """
+    from ba_mod_maker.core.assets.unity_locate import find_unity_editor
     from ba_mod_maker.core.assets.unity_prefab import DEFAULT_UNITY_EXE
 
     raw = os.environ.get("UNITBUILD_UNITY_EXE")
-    return Path(raw) if raw else Path(DEFAULT_UNITY_EXE)
+    if raw:
+        return Path(raw)
+    return find_unity_editor() or Path(DEFAULT_UNITY_EXE)
 
 
-def unity_project_default() -> Path:
-    """导出工程根（环境变量 `UNITBUILD_UNITY_PROJECT` 可覆盖；默认见规格 §1）。"""
-    from ba_mod_maker.core.assets.unity_prefab import DEFAULT_UNITY_PROJECT
+def unity_project_default() -> Path | None:
+    """导出工程根：env UNITBUILD_UNITY_PROJECT → 参考件 glob；找不到 None（调用方报错）。"""
+    from ba_mod_maker.core.assets.unity_prefab import default_unity_project
 
     raw = os.environ.get("UNITBUILD_UNITY_PROJECT")
-    return Path(raw) if raw else Path(DEFAULT_UNITY_PROJECT)
+    return Path(raw) if raw else default_unity_project()
 
 
 def _one(candidates: list[Path], *, what: str, key: str, root: Path) -> str:
@@ -193,14 +199,20 @@ def run(job_path: str | Path, *, unity_exe: str | Path | None = None,
     if not exe.is_file():
         raise UnityBuildError(
             "Unity 可执行不存在：" + str(exe),
-            hint="本机实测在 D:\\Unity\\6000.3.24f1\\Editor\\Unity.exe；"
-                 "可用 UNITBUILD_UNITY_EXE 覆盖，或勾「不启 Unity」拿命令手跑",
+            hint="设 BA_UNITY_EDITOR（或旧接缝 UNITBUILD_UNITY_EXE）指到 Unity.exe；"
+                 "或勾「不启 Unity」拿命令手跑",
         )
     proj = Path(project) if project else unity_project_default()
+    if proj is None:
+        raise UnityBuildError(
+            "找不到 Unity 导出工程（AssetRipper ExportedProject）",
+            hint="设 UNITBUILD_UNITY_PROJECT，或把「参考件/Broken Arrow Assets*/ExportedProject」"
+                 "放在工作区里，或用 --unity-project 指定",
+        )
     if not proj.is_dir():
         raise UnityBuildError(
             "Unity 导出工程不存在：" + str(proj),
-            hint="可用 UNITBUILD_UNITY_PROJECT 覆盖（规格 §1 钉死那条路径）",
+            hint="可用 UNITBUILD_UNITY_PROJECT 覆盖",
         )
     log = Path(log_path) if log_path else job.with_name(_log_name(job))
     log.parent.mkdir(parents=True, exist_ok=True)

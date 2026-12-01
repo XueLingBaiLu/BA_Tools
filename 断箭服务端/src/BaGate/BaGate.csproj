@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>BaGate</AssemblyName>
+    <RootNamespace>BaGate</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 玩家 id 唯一口径：与 BaServer 同一份源码 -->
+    <Compile Include="..\BaProto\Wire\PlayerIds.cs" Link="PlayerIds.cs" />
+  </ItemGroup>
+</Project>

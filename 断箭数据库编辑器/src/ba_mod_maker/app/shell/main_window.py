@@ -15,6 +15,7 @@ Units 31 列 / Options 46 列 / Ammunitions 67 列的精修还是表格的活。
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer
@@ -182,6 +183,8 @@ class MainWindow(QMainWindow):
         #: 所以它现在恒为 False；closeEvent 里那道守卫**保留** —— 那 4 分钟一旦
         #: 再出现，工作线程还握着打开着的容器，关到一半失去目标比按不动 X 糟得多。
         self._saving = False
+        #: 低完整性（Low IL）警告只弹一次（见 `_warn_low_integrity_once`）。
+        self._low_il_warned = False
 
         # 写盘通道只有一份（见 app/shell/edit_session.py 的模块注释）：
         # 编辑器与两个新页都往它里面写，免得"A 页存 X、B 页存 Y"把对方刚改的表
@@ -1141,6 +1144,38 @@ class MainWindow(QMainWindow):
         self._set_busy(False, f"已打开 {src.kind.label}")
         return True
 
+    def _warn_low_integrity_once(self, action: str) -> bool:
+        """低完整性会话（Low IL）里写盘必被 Windows 拒 —— 提示一次并返回 True。
+
+        2026-12-01 实测（用户截图）：exe 所在目录带「低完整性」标签 ⇒ 进程跑在 LOW ⇒
+        导出 `BA_Mod.zip` 到 `<游戏根>/BA_Mod/` 被 Windows 弹「你没有权限在此位置中保存文件」。
+        用**管理员运行解决不了**（那改的是账户特权，不是目录的完整性标签），所以这里
+        直接把真正修法写进弹窗，⛔ 别再让人去点「以管理员身份运行」。
+
+        只读查询（`diag.process_integrity()`，结果缓存）；非 LOW 时一次 `whoami` 也不跑
+        （它自己缓存，第二次起零开销）。
+        """
+        if self._low_il_warned:
+            return False
+        level = diag.process_integrity()
+        if level != "LOW":
+            return False
+        self._low_il_warned = True
+        folder = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
+        diag.warn("低完整性会话阻止写盘", action=action, level=level, folder=str(folder))
+        QMessageBox.warning(
+            self,
+            "本程序运行在低完整性（Low IL）会话里",
+            f"Windows 会把这次「{action}」拦下来（弹「你没有权限在此位置中保存文件」）。\n\n"
+            "用管理员运行**解决不了**：被限制的是**程序所在目录的完整性标签**，"
+            "不是账户权限。\n\n"
+            "修法二选一：\n"
+            f"① 对程序所在目录执行一次（PowerShell）：\n"
+            f'   icacls "{folder}" /setintegritylevel (OI)(CI)M\n'
+            "② 把程序复制到普通目录（例如桌面）再运行。",
+        )
+        return True
+
     def _save_current(self) -> None:
         """把缓存里的改动写回**打开时的那个文件**。
 
@@ -1161,6 +1196,7 @@ class MainWindow(QMainWindow):
         # 落点与"存了什么"都由账本决定（打开的是文件就写回那个文件；
         # 目录来源在上面已经挡掉）。返回的那句话直接进状态栏 —— 成功与
         # "没有改动"都不弹窗（用户口径）。
+        self._warn_low_integrity_once("保存")
         self._status_label.setText(self._edit_session.save())
 
     def _export_db_zip(self) -> None:
@@ -1178,6 +1214,7 @@ class MainWindow(QMainWindow):
             return
         from ba_mod_maker.core import session
 
+        self._warn_low_integrity_once(f"导出 {session.PACKAGE_NAME}")
         suggested = str(self._start_dir() / session.PACKAGE_NAME)
         chosen, _filter = QFileDialog.getSaveFileName(
             self,

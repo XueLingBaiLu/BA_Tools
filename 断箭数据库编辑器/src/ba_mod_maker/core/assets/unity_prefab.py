@@ -37,25 +37,47 @@ from ba_mod_maker.core.assets import (
     material_values,
     shader_bind,
 )
+from ba_mod_maker.core.assets.unity_locate import find_unity_editor
 from ba_mod_maker.core.errors import AssetError
+from ba_mod_maker.paths import work_root
 
-# 工作根：数据已移出仓（2026-11-09，统一入口）。
-# 默认 D:\断箭模组制作\_work_db；换机器/换位置用环境变量 BA_WORK_ROOT 覆盖。
-WORK = Path(os.environ.get("BA_WORK_ROOT") or r"D:\断箭模组制作\_work_db")
+# 工作根：用户级 %LOCALAPPDATA%\BA_ModMaker（分发口径 2026-12-01，单份出处 paths.work_root）；
+# 换机器/换位置用环境变量 BA_WORK_ROOT 覆盖（开发机指回旧数据目录）。
+WORK = work_root()
 
 __all__ = [
-    "DEFAULT_UNITY_PROJECT", "DEFAULT_BUNDLE_OUT", "DEFAULT_UNITY_EXE",
+    "default_unity_project", "DEFAULT_BUNDLE_OUT", "DEFAULT_UNITY_EXE",
     "UnityJobError", "build_job", "find_prefab", "read_prefab",
     "unity_command", "unity_project_path",
 ]
 
 
-#: 规格 §1 钉死的绝对路径（可用参数或环境变量覆盖）
-DEFAULT_UNITY_PROJECT = Path(os.environ.get("UNITBUILD_UNITY_PROJECT") or
-                             r"D:\断箭模组制作\参考件\Broken Arrow Assets v1.2.2.1\ExportedProject")
+#: 固定兜底候选（开发机实测位）。发现顺序见 unity_locate.find_unity_editor：
+#: env BA_UNITY_EDITOR / UNITBUILD_UNITY_EXE → Unity Hub 安装位 → 这里。
 DEFAULT_UNITY_EXE = Path(r"D:\Unity\6000.3.24f1\Editor\Unity.exe")
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_BUNDLE_OUT = WORK / "unitybuild" / "out"
+
+
+def default_unity_project() -> Path | None:
+    """AssetRipper 导出工程根：env UNITBUILD_UNITY_PROJECT → 上级「参考件」glob。
+
+    分发口径 2026-12-01：⛔ 删掉了开发机绝对路径默认与名字启发式；
+    找不到返回 None（调用方报错指路，⛔ 不猜）。
+    """
+    raw = os.environ.get("UNITBUILD_UNITY_PROJECT", "").strip()
+    if raw:
+        return Path(raw)
+    for base in (_REPO_ROOT, _REPO_ROOT.parent):
+        for cand in sorted((base / "参考件").glob("Broken Arrow Assets*/ExportedProject")):
+            if (cand / "Assets" / "Resources_moved" / "ModelPrefabs").is_dir():
+                return cand
+    return None
+
+
+def _unity_exe() -> Path:
+    """Unity.exe 发现单份（unity_locate）＋固定兜底。"""
+    return find_unity_editor() or DEFAULT_UNITY_EXE
 
 
 _CLASS_SMR = 137
@@ -168,7 +190,7 @@ def read_prefab(prefab_file: str | Path) -> dict[str, Any]:
     if not path.is_file():
         raise UnityJobError(
             f"真件 prefab 不存在：{path}",
-            hint="导出工程在 `D:\\断箭模组制作\\参考件\\Broken Arrow Assets v1.2.2.1\\ExportedProject`；"
+            hint="导出工程默认在工作区「参考件/Broken Arrow Assets*/ExportedProject」；"
                  "prefab 资产路径形如 Assets/Resources_moved/ModelPrefabs/RU/RU_T72B_Base.prefab")
     raw = path.read_bytes()
     if b"%YAML" not in raw[:64]:
@@ -248,13 +270,17 @@ def read_prefab(prefab_file: str | Path) -> dict[str, Any]:
 
 
 def unity_project_path(explicit: str | Path | None = None) -> Path:
-    """导出工程根（规格 §1 钉死；`--unity-project` / `UNITBUILD_UNITY_PROJECT` 可覆盖）。"""
-    path = Path(explicit) if explicit else DEFAULT_UNITY_PROJECT
+    """导出工程根（`--unity-project` / `UNITBUILD_UNITY_PROJECT` 可覆盖；默认走参考件 glob）。"""
+    path = Path(explicit) if explicit else default_unity_project()
+    if path is None:
+        raise UnityJobError(
+            "找不到 Unity 导出工程（AssetRipper ExportedProject）",
+            hint="用 --unity-project 指定，或设 UNITBUILD_UNITY_PROJECT，"
+                 "或把「参考件/Broken Arrow Assets*/ExportedProject」放在工作区里")
     if not path.is_dir():
         raise UnityJobError(
             f"Unity 导出工程不存在：{path}",
-            hint="规格 §1 钉死在 `D:\\断箭模组制作\\参考件\\Broken Arrow Assets v1.2.2.1\\ExportedProject`；"
-                 "用 --unity-project 指定别的")
+            hint="用 --unity-project 指定别的（或设 UNITBUILD_UNITY_PROJECT）")
     return path
 
 
@@ -311,7 +337,7 @@ def unity_command(unity_project: str | Path, job_path: str | Path,
                   log_path: str | Path | None = None) -> str:
     """规格 §6 的起法（**打印给人 / Agent 抄**；产品自己不启 Unity）。"""
     log = Path(log_path) if log_path else Path(job_path).with_name("unity.log")
-    return ('& "' + str(DEFAULT_UNITY_EXE) + '" -batchmode -quit '
+    return ('& "' + str(_unity_exe()) + '" -batchmode -quit '
             + '-projectPath "' + str(Path(unity_project).resolve()) + '" '
             + '-executeMethod UnitBuild.Run -logFile "' + str(log.resolve()) + '"')
 
@@ -498,7 +524,7 @@ def _emit_fbx_job(*, fbx, glb, asset_path, prefab_file, out, bundle_out, bundle_
         "bundle_name": str(bundle_name),
         "lod": bool(lod),
         "material_keywords": len(keywords or ()),
-        "unity": str(DEFAULT_UNITY_EXE),
+        "unity": str(_unity_exe()),
         "project": str(proj),
         "mode": "fbx",
     }

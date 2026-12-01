@@ -167,12 +167,31 @@ def test_status_missing_dll(tmp_path) -> None:
 
 
 def test_status_no_backup_and_unknown_dll(tmp_path) -> None:
-    """没有备份、DLL 又不是已知原版 —— 既不能核对也不能还原。"""
+    """没有备份、DLL 又不是已知原版 —— 仍允许“打补丁”（apply 会自动重定位）。"""
     _write_game(tmp_path, backup=False)
     st = dllpatch.status(tmp_path)
     assert st.state is dllpatch.PatchState.NO_BACKUP
     assert not st.has_backup
     assert not st.can_restore
+    # ★ 2026-12-01：未知版本不再锁死 apply 按钮；autoport 推不出安全表时 apply 自己会拒。
+    assert st.can_apply
+
+
+def test_resolve_build_autoports_an_unknown_dll(tmp_path, monkeypatch) -> None:
+    """未知 sha 的原版：resolve_build 走 autoport，返回现推的地址表 + 人话 note。"""
+    from ba_mod_maker.core.asset import autoport
+
+    data = b"unknown-dll-bytes-" + bytes(range(32))
+    (tmp_path / dllpatch.DLL_NAME).write_bytes(data)
+    st = dllpatch.status(tmp_path)
+    assert st.state is dllpatch.PatchState.NO_BACKUP
+    fake = replace(dllpatch.BUILD_120, orig_sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(
+        autoport, "derive", lambda dll, metadata, **kw: (fake, ["PASS 自动重定位"])
+    )
+    build, note = dllpatch.resolve_build(tmp_path, st=st)
+    assert build is fake
+    assert "自动重定位" in note
 
 
 def test_apply_creates_backup_and_results_in_patched(tmp_path, monkeypatch) -> None:

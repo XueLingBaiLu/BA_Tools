@@ -50,11 +50,11 @@ from pathlib import Path
 from typing import Any
 
 from ba_mod_maker.core.errors import AssetError
+from ba_mod_maker.paths import work_root
 
-import os
-# 工作根：数据已移出仓（2026-11-09，统一入口）。
-# 默认 D:\断箭模组制作\_work_db；换机器/换位置用环境变量 BA_WORK_ROOT 覆盖。
-WORK = Path(os.environ.get("BA_WORK_ROOT") or r"D:\断箭模组制作\_work_db")
+# 工作根：用户级 %LOCALAPPDATA%\BA_ModMaker（分发口径 2026-12-01，单份出处 paths.work_root）；
+# 换机器/换位置用环境变量 BA_WORK_ROOT 覆盖。
+WORK = work_root()
 
 __all__ = [
     "StubCatalog", "StubRepointError", "apply_plan", "apply_tree",

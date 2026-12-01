@@ -179,7 +179,7 @@ def _build(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument(
         "--look",
         action="store_true",
-        help="材质换成工程的 HDRP/Lit 并绑上贴图（车体主材质是 ShaderGraph＋Granite VT，"
+        help="材质改成工程的 HDRP/Lit 并绑上贴图（车体主材质是 ShaderGraph＋Granite VT，"
         "工程里没有 VT 全局 ⇒ 默认渲出来是黑的；这一档看的是**真贴图 ＋ 工程光照**）",
     )
     parser.add_argument(
@@ -313,19 +313,19 @@ def _stamp(mtime: float) -> str:
 
 
 def _default_unity() -> Path:
-    """本机默认的 Unity 编辑器 —— 与 `asset_kernel/vt_bake.py::DEFAULT_UNITY` **同源**。
+    """本机默认的 Unity 编辑器 —— 与 `asset_kernel/vt_bake.py::unity_default` **同源**。
 
     延迟 import：`--help` 与别的子命令不该为一个 VT 模块付代价
     （`pyproject.toml` 给 `src/ba_mod_maker/cli/**` 免掉 PLC0415 的就是这个理由）。
     """
     try:
-        from ba_mod_maker.asset_kernel.vt_bake import DEFAULT_UNITY
+        from ba_mod_maker.asset_kernel.vt_bake import unity_default
     except ImportError as exc:
         raise AssetError(
             f"读不到默认的 Unity.exe（{exc}）",
-            hint=r"用 --unity 直接指到编辑器，例：--unity D:\Unity\6000.3.24f1\Editor\Unity.exe",
+            hint="用 --unity 直接指到编辑器，或设 BA_UNITY_EDITOR",
         ) from exc
-    return Path(DEFAULT_UNITY)
+    return Path(unity_default())
 
 
 def _unity_processes() -> int | None:
