@@ -1,6 +1,0 @@
-# Python 缓存 / 本地环境（venv 机器绑定，⛔ 不进仓；跨机搬迁由启动器自修）
-__pycache__/
-*.py[cod]
-.venv/
-.ruff_cache/
-.pytest_cache/
