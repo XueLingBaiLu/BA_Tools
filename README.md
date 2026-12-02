@@ -19,6 +19,7 @@ cd BA_Tools\断箭数据库编辑器
 uv sync --all-extras
 ```
 
+<<<<<<< HEAD
 ## <span style="color:skyblue">服务端与客户端
 
 服务端与客户端开放的端口为：
@@ -52,3 +53,9 @@ uv sync --all-extras
 可以将.bundle资产文件登记进断箭的catalog，使游戏可以加载该.bundle文件。
 
 可以通过Unity 将.blend工程文件烘焙为.bundle文件，似乎还可以将.png文件烘焙为.bundle文件，但我没有专门测试过。
+=======
+服务端开放的端口为：
+30298
+30299
+5001
+>>>>>>> 36ceac8ee1c8e83cae4fe6d8e1f0cc0085800ffa
