@@ -45,9 +45,12 @@ from ba_mod_maker.core.rules.delta import unit_finding_delta
 from ba_mod_maker.core.rules.engine import Finding
 from ba_mod_maker.core.rules.humanize import humanize_ids
 
-#: 类别折叠栏的抬头与灰字（口径：能折的都折、默认收起）。
+#: 类别折叠栏的抬头（口径：能折的都折、默认收起）。
 CATEGORY_TITLE = "类别"
-CATEGORY_HINT = "按兵种粗分（侦察 / 步兵 / 载具…）· 一行格子，折起来不占地方"
+#: 抬头右边那句灰字 —— **删掉了**（用户 2026-12-02：「检查所有类似于红框里的这种多余的
+#: 说明文字，观感非常不好，全部去掉」）。原来那句是
+#: 「按兵种粗分（侦察 / 步兵 / 载具…）· 一行格子，折起来不占地方」：讲界面、不落在表上。
+CATEGORY_HINT = ""
 
 #: 专精下拉里"全部单位"那一项。
 ALL_SPECIALIZATIONS = -1
@@ -134,6 +137,10 @@ class ArmoryScreen(QWidget):
         self._preload_timer: QTimer | None = None
         #: 单位卡片上的编辑走它（core/edit/changeset.py）。换数据源时重建。
         self._changeset = None
+        #: 变更集订阅的退订函数（换数据源 / 换变更集时先退订，别让旧账本继续叫）。
+        self._unsubscribe = None
+        #: 别处写过数据、这面墙还没重读（见 `_mark_data_dirty` / `activate`）。
+        self._data_dirty = False
         #: 校验引擎（规则书只读一次，实例可复用）。
         self._engine: RuleEngine | None = None
         #: **打开时的校验基线**。原版既有违规不报（15 条硬约定第 11 条）：
@@ -339,8 +346,23 @@ class ArmoryScreen(QWidget):
     # 对外接口
     # ------------------------------------------------------------------ #
 
-    def set_instance(self, instance) -> None:
+    def set_instance(self, instance, *, changeset=None) -> None:
+        """接上数据源。`changeset` = **编辑那边**那一份账本（见 `activate`）。
+
+        为什么把外面那份变更集传进来（用户 2026-12-0x：「我克隆一个单位后，再在军械库点
+        这个单位，右边显示未选择单位」）：往表里插行（整单位克隆）/ 改名的动作全在
+        **单位编辑器**那一页，它写的是 `EditSession.changeset`。军械库从前自己造一份
+        `Changeset(instance)` —— 那份永远收不到编辑器的改动，于是这面墙手里的读缓存
+        （`CardData` 的 Id 索引 / 名字缓存）永远是旧的。共用一份账本，墙才知道"该重读了"。
+
+        ❗ 订阅回调只做一件事（`_mark_data_dirty`）：立一个脏标记，**不重算** ——
+        一次全量校验 133ms、重排一面卡墙更贵，都不能压在用户敲键盘那一下上。
+        重读放在 `activate()`（回到军械库时）。
+        """
         self._instance = instance
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         self._country_id = None
         self._include_hidden = False
         self._include_hidden_button.blockSignals(True)
@@ -351,12 +373,17 @@ class ArmoryScreen(QWidget):
         self._selected_unit = -1
         self._detail.set_instance(instance)
         # 变更集与数据源**同生共死**：换数据源必须新建一个（旧的按 Id 寻址会指错行）。
-        self._changeset = Changeset(instance) if instance is not None else None
-        self._detail.set_changeset(self._changeset)
+        # 外面给了就**用外面那份**（口径见本方法的 docstring）。
+        self._changeset = (
+            changeset if changeset is not None else (Changeset(instance) if instance else None)
+        )
+        # ❗ `follow=False`：右卡**不再自动**跟着每一次改动重排（一次 68ms，压在编辑那一下上，
+        #    而那时用户根本看不见这张卡）。重读的时机由 `activate()` 说了算。
+        self._detail.set_changeset(self._changeset, follow=False)
         if self._changeset is not None:
-            # 改完就重跑校验（全量约 77ms）—— 角标必须跟着改动走，
-            # 否则用户看到的是一个说他「没问题」的旧结果。
-            self._changeset.subscribe(self._refresh_findings)
+            # 改完不立刻重跑校验（全量约 77ms，且这面墙可能根本没显示）—— 只立脏标记，
+            # 回军械库时由 activate() 统一重算（角标必须跟着改动走，否则用户看到的是旧结果）。
+            self._unsubscribe = self._changeset.subscribe(self._mark_data_dirty)
         # 基线 = **打开时**跑的那一遍（在任何改动之前）。
         # 引擎先建好：它原来是惰性建的（在 _refresh_findings 里），
         # 而基线要在订阅之前算出来，否则第一遍订阅回调会把基线当成"现状"。
@@ -372,6 +399,39 @@ class ArmoryScreen(QWidget):
         self.refresh()
         self._autoselect_first()
         self._defer_preload()
+        self._data_dirty = False
+
+    def _mark_data_dirty(self) -> None:
+        """别处（编辑器 / 数据表页）写过数据了 —— 只立个标记，一个控件都不碰。
+
+        ❗ 代价必须是 O(1)：这个回调挂在**每一次**写操作上（打字改一格也走它），
+        而重读要重排整面卡墙、重跑全库校验（实测 133ms）。那些活留给 `activate()`。
+        """
+        self._data_dirty = True
+
+    def activate(self) -> None:
+        """**回到军械库时**叫一次：把别处写过的改动现补上（用户 2026-12-0x）。
+
+        三件事，顺序不能反：
+
+        1. **先丢右卡的读缓存**（`CardData` 的 Id 索引 / 按列倒排 / 名字缓存）——
+           不丢就还是"克隆出来的单位查不到"（`_work/uX/probe_clone_stale.py` 实测：
+           不丢 -> `by_id(714)` 是 None；丢了 -> 有）；
+        2. 重跑一遍校验（角标跟着改动走）；
+        3. 重排卡墙（新克隆出来的那张卡得出现在墙上），再把右卡按最新数据重画。
+
+        没有改动时是**空操作**（一个控件都不建）—— 别让"切个页签"变成一次全量重排。
+        """
+        if not self._data_dirty or self._instance is None:
+            return
+        self._data_dirty = False
+        self._detail.invalidate_data()
+        self._refresh_findings()
+        self.refresh()
+        # refresh() 只在"选中项已经不在墙上"时才重画右卡；选中项没变的那条路上
+        # 右卡还挂着改动前那份卡，这里补一次（只重建真的变了的那几块）。
+        self._detail.refresh_from_changes()
+        self._sync_wall_labels()
 
     def _defer_preload(self) -> None:
         """把图标预载排到**事件循环下一轮**，别卡在"打开数据集"那一下。

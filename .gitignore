@@ -45,3 +45,9 @@
 # 打包产物走 publish-release，不进源码库
 **/*.zip
 **/*.exe
+
+# 测试代码**不进库**（用户 2026-12-03 明确要求：github 仓库里不许留测试代码）。
+# 文件留在盘上照常跑（pytest 的 testpaths 仍指向 断箭数据库编辑器/tests），
+# 只是不提交、不进 GitHub；原先 tracked 的那 233 个文件已 `git rm -r --cached`。
+**/tests/
+**/conftest.py

@@ -62,33 +62,21 @@ class DllPatchDialog(QDialog):
         layout.setContentsMargins(24, 22, 24, 18)
         layout.setSpacing(10)
 
-        title = QLabel("让游戏从 BA_Mod.zip 读数据库，并忽略换默认卡组")
+        title = QLabel("让游戏从 BA_Mod.zip 读数据库")
         title.setFont(ui_font(TOKENS.typography.size_lg, bold=True))
         layout.addWidget(title)
 
-        # ⛔ 联机红线（kb/26）：**没有注入也没有改动**时不显示（负控，见模块文档 4）。
+        # ⛔ 联机红线 —— **只留这一行徽章**，而且只在现场真有注入/改动时亮（负控见模块文档 4）。
+        #   用户 2026-12-02：「我不要这种一大堆的、烦人的说明，全部去掉」：
+        #   原来这里还有 判定行 + 三条编号 + 现场 + 「保存只写 ~300 KB…」一整段正文
+        #   ＋状态区里再重复一遍 HEAD —— 全删了（原文仍在 `dllpatch.online_redline()` 里，
+        #   CLI 的 status/apply/restore 照旧打全，⛔ 不是把那条结论删掉）。
         # 样式走 qss.py 已有的 QLabel[badge="error"]（危险底 + 危险边），这里不写死色值。
         self._redline_badge = QLabel(dllpatch.ONLINE_REDLINE_HEAD)
         self._redline_badge.setProperty("badge", "error")
         self._redline_badge.setFont(ui_font(TOKENS.typography.size_sm, bold=True))
         self._redline_badge.setVisible(False)
         layout.addWidget(self._redline_badge, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        self._redline = QLabel()
-        self._redline.setObjectName("online-redline")
-        self._redline.setWordWrap(True)
-        self._redline.setFont(data_font(TOKENS.typography.size_sm))
-        self._redline.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._redline.setVisible(False)
-        layout.addWidget(self._redline)
-
-        why = QLabel(
-            "保存只写 ~300 KB 的 BA_Mod.zip（毫秒级），不再重写 7.1 GB；"
-            "并忽略服务端『换默认卡组』命令（code 72）。"
-        )
-        why.setWordWrap(True)
-        why.setFont(ui_font(TOKENS.typography.size_sm))
-        layout.addWidget(why)
 
         # 游戏目录：自动发现（Steam 注册表/库）＋手动选择（持久化，全产品共用）。
         root_label = QLabel("游戏目录")
@@ -119,6 +107,8 @@ class DllPatchDialog(QDialog):
         self._note = QLabel()
         self._note.setWordWrap(True)
         self._note.setFont(ui_font(TOKENS.typography.size_sm))
+        # 只有"刚做完一件事"或出错时有字；平时整条藏起来（用户 2026-12-02：别铺说明）。
+        self._note.setVisible(False)
         layout.addWidget(self._note)
 
         buttons = QHBoxLayout()
@@ -138,6 +128,9 @@ class DllPatchDialog(QDialog):
         layout.addLayout(buttons)
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        # Qt 的标准按钮在这台机器上取不到中文翻译，会画成英文 "Close" —— 与全中文界面不搭；
+        # 就一颗按钮，直接把字写死（不引 QTranslator）。
+        box.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
         box.rejected.connect(self.reject)
         layout.addWidget(box)
 
@@ -146,26 +139,34 @@ class DllPatchDialog(QDialog):
     # ------------------------------------------------------------------ #
 
     def refresh(self) -> None:
-        """重读状态并刷新按钮可用性。**每次都从磁盘现读**，不缓存。"""
+        """重读状态并刷新按钮可用性。**每次都从磁盘现读**，不缓存。
+
+        ❗ 状态区只画**状态那几行**（`summary_lines(warnings=False)`）——
+        红线/「可能游戏更新过」那些说明全删（用户 2026-12-02：「我不要这种一大堆的、
+        烦人的说明，全部去掉」）；红线只剩徽章那一行，CLI 侧照旧打全。
+        """
         self._root_edit.setText(str(self._root or ""))
         if self._root is None:
             self._status.setText("找不到游戏目录。")
-            self._note.setText(
-                "点「选择…」指到游戏安装目录（会记住）；或设环境变量 BA_MOD_MAKER_GAME / BA_GAME。")
+            self._say_note("点「选择…」指到游戏安装目录（会记住）。")
             self._apply_btn.setEnabled(False)
             self._restore_btn.setEnabled(False)
             self._verify_btn.setEnabled(False)
-            self._set_redline(None)
+            self._set_redline(False)
             return
 
         st = dllpatch.status(self._root)
         self._st = st
-        self._set_redline(dllpatch.online_redline(self._root))
-        self._status.setText("\n".join(st.summary_lines()))
-        self._note.setText(dllpatch.uninstall_hint())
+        self._set_redline(dllpatch.online_redline(self._root) is not None)
+        self._status.setText("\n".join(st.summary_lines(warnings=False)))
         self._apply_btn.setEnabled(st.can_apply)
         self._restore_btn.setEnabled(st.can_restore)
         self._verify_btn.setEnabled(st.has_backup)
+
+    def _say_note(self, text: str) -> None:
+        """把一句话写进底部那条（空串 = 整条藏起来，不占地方）。"""
+        self._note.setText(text)
+        self._note.setVisible(bool(text))
 
     def _pick_game_root(self) -> None:
         """手动选游戏目录（持久化到用户配置，全产品共用这一份选择）。"""
@@ -176,7 +177,7 @@ class DllPatchDialog(QDialog):
             return
         path = Path(chosen)
         if not game_mod.is_game_root_for_db(path):
-            self._note.setText(f"这不像游戏目录（缺 BrokenArrow_Data/data.unity3d）：{path}")
+            self._say_note(f"这不像游戏目录（缺 BrokenArrow_Data/data.unity3d）：{path}")
             return
         game_mod.set_user_game_root(path)
         self._root = path
@@ -188,16 +189,14 @@ class DllPatchDialog(QDialog):
         self._root = game_mod.find_game_root_for_db()
         self.refresh()
 
-    def _set_redline(self, text: str | None) -> None:
-        """把联机红线画出来 / 收起来。
+    def _set_redline(self, show: bool) -> None:
+        """把联机红线**那一行徽章**亮起来 / 收起来。
 
         ⛔ 负控口径：**没有改动就一个字都不显示**。乱报一次，用户就会开始无视它
         （AGENTS §0.9 动作 2：报假警的尺子等于没有尺子）。
+        2026-12-02 起这里只剩徽章（正文与判定行删掉，用户口径「说明全部去掉」）。
         """
-        show = bool(text)
-        self._redline_badge.setVisible(show)
-        self._redline.setText(text or "")
-        self._redline.setVisible(show)
+        self._redline_badge.setVisible(bool(show))
 
     def _run(self, fn) -> None:
         """跑一个动作，把结果写进**对话框自己的状态区**，然后刷新。
@@ -222,7 +221,7 @@ class DllPatchDialog(QDialog):
             self._say_error(self._oserror_text(exc))
             return
         if self._refresh_quietly():
-            self._note.setText(message)
+            self._say_note(message)
 
     @staticmethod
     def _oserror_text(exc: OSError) -> str:
@@ -249,7 +248,7 @@ class DllPatchDialog(QDialog):
         UserFacingError 的 str 已自带「建议：…」；裸 OSError 只在 errno 13 时补权限指引。
         """
         self._refresh_quietly()
-        self._note.setText("⚠ " + text)
+        self._say_note("⚠ " + text)
 
     def _refresh_quietly(self) -> bool:
         """刷新状态区；**连读盘都失败**时把话说在状态区里（不弹第二个框）。
@@ -261,7 +260,7 @@ class DllPatchDialog(QDialog):
             self.refresh()
         except OSError as exc:
             self._status.setText(f"读不了游戏目录：{exc}")
-            self._note.setText(dllpatch.WRITE_PERMISSION_HINT)
+            self._say_note(dllpatch.WRITE_PERMISSION_HINT)
             self._apply_btn.setEnabled(False)
             self._restore_btn.setEnabled(False)
             self._verify_btn.setEnabled(False)
@@ -294,4 +293,4 @@ class DllPatchDialog(QDialog):
         if not self._refresh_quietly():
             return
         # 结果（无论通过与否）只写状态区 —— 不弹框。
-        self._note.setText(("✅ " if ok else "⚠ ") + message)
+        self._say_note(("✅ " if ok else "⚠ ") + message)

@@ -67,10 +67,7 @@ class DbImportDialog(QDialog):
         title.setFont(ui_font(TOKENS.typography.size_lg, bold=True))
         layout.addWidget(title)
 
-        why = QLabel(
-            "来源可以是 DataBaseCompiled.json 或 BA_Mod.zip；目标是 data.unity3d。"
-            "容器里那 24 张表会被来源整体覆盖。"
-        )
+        why = QLabel("来源：DataBaseCompiled.json 或 BA_Mod.zip（24 张表整体覆盖）。")
         why.setWordWrap(True)
         why.setFont(ui_font(TOKENS.typography.size_sm))
         layout.addWidget(why)

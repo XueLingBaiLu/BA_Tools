@@ -31,7 +31,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+import math
+
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -223,6 +226,39 @@ class _SectionHead(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class _TitleLabel(QLabel):
+    """块抬头那一格标题（①②③ 就写在这串字里）。
+
+    只多一件事：**字号一落地就通知宿主重量一次高度**。字号来自 QSS
+    （`QLabel[role="bench-section-title"] { font-size: … }`），而 QSS 是在
+    polish / 换主题那一刻才写进字体的 —— 构造时量出来的字体不是最终那个，
+    所以量高度不能只在 `__init__` 里做一次（实测构造时量出 26px、真字体只需 21px）。
+
+    ❗ 这个事件只送给**字体变了的那个控件自己**，不会冒到宿主的 changeEvent
+    （一开始就是这么写的，结果宿主收不到 —— 圈码照旧被裁）。
+    """
+
+    #: 字号变了 / 第一次显示（还没 polish 过的控件在 show 时才拿到 QSS 字号）。
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        #: 字体或可见性变了要跑的回调（由 BenchSection 接到 _fit_title_height）。
+        self.on_metrics_changed = None
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 的驼峰
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._notify()
+        super().changeEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 的驼峰
+        super().showEvent(event)
+        self._notify()
+
+    def _notify(self) -> None:
+        callback = self.on_metrics_changed
+        if callback is not None:
+            callback()
+
+
 class BenchSection(QFrame):
     """中栏的一块：抬头（▸/▾ ｜ ① 标题 · 灰字说明 · 右侧动作）＋ 主体（竖着堆行/格子）。
 
@@ -270,8 +306,9 @@ class BenchSection(QFrame):
         # ❗ 记号那一格是**点得到的一格**（见 CARET_WIDTH）：24 宽靠左对齐会贴边，
         #    所以居中；宽度固定，两个字形宽窄不同也不会让标题左右抖。
         self._caret.setFixedSize(CARET_WIDTH, CARET_HEIGHT)
-        self._title = QLabel(title)
+        self._title = _TitleLabel(title)
         self._title.setProperty("role", "bench-section-title")
+        self._title.on_metrics_changed = self._fit_title_height
         self._hint = QLabel(hint)
         self._hint.setProperty("role", "bench-section-hint")
         self._actions = QHBoxLayout()
@@ -297,6 +334,9 @@ class BenchSection(QFrame):
             head.clicked.connect(self.toggle_collapsed)
         self._caret.setVisible(self._collapsible)
         self.set_collapsed(bool(collapsed) if self._collapsible else False)
+        # 圈码 ①②③ 的底不许被裁（见 _fit_title_height）：建出来先量一次，
+        # 字号由 QSS 定，落主题时 FontChange 会再量一次。
+        self._fit_title_height()
 
     # ---- 折叠 ---------------------------------------------------------- #
 
@@ -345,6 +385,37 @@ class BenchSection(QFrame):
 
     def set_title(self, text: str) -> None:
         self._title.setText(text)
+        self._fit_title_height()
+
+    def _fit_title_height(self) -> None:
+        """按**墨迹**（不是行盒）给标题那一格留够高度 —— 圈码 ①②③ 的底不许被裁掉。
+
+        用户 2026-12-02：「这些序号的底部都不完整，修复它们。」
+
+        为什么会被裁（实测 `_work/uX/probe_circled_fix.py`）：标题这一格的字号由 QSS 给
+        （12px），`QFontMetrics` 的行盒 = 15px，而 `①` 这个字形是在**回退字体**里画的 ——
+        它的墨迹从基线上 13px 一直到基线下 4.6px（比行盒上下各多出一点）。QLabel 把
+        **行盒**居中放进格子，墨迹于是画到格子底下那一行 —— 被 QLabel 自己的裁剪矩形切掉，
+        看见的就是"圆圈缺个底"。
+
+        这里不用魔数：直接量这一串的墨迹盒，按"行盒在那格里居中"反解出最小的格子高度
+        （上下各留 1px 余量）。换字体 / 换字号会自己跟着变。
+        """
+        text = self._title.text()
+        if not text:
+            self._title.setMinimumHeight(0)
+            return
+        metrics = QFontMetricsF(self._title.font())
+        ink = metrics.tightBoundingRect(text)  # 相对基线：top 是负数（向上为负）
+        line = metrics.height()
+        ascent = metrics.ascent()
+        # 行盒居中放进高 H 的格子：格子顶到基线的距离 = (H - line)/2 + ascent
+        need = max(
+            line,
+            2.0 * (line / 2.0 - ascent - ink.top() + 1.0),  # 上边不许溢出
+            2.0 * (ascent - line / 2.0 + ink.bottom() + 1.0),  # 下边不许溢出
+        )
+        self._title.setMinimumHeight(int(math.ceil(need)))
 
     def set_hint(self, text: str) -> None:
         self._hint.setText(text)

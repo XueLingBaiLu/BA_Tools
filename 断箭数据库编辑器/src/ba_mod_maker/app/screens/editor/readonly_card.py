@@ -235,7 +235,9 @@ class ReadOnlyCardPanel(UnitCardPanel):
         header = QHBoxLayout()
         header.setSpacing(self._px(TOKENS.spacing.sm))
         header.addWidget(_label(f"🧩 改装槽（{len(card.card_options)}）", "detail-section"), 1)
-        header.addWidget(_label("槽内互斥，选一个", "card-note"), 0)
+        # ❌ 这里原来挂着「槽内互斥，选一个」那句灰字 —— 用户 2026-12-02：
+        #    「检查所有类似于红框里的这种多余的说明文字，观感非常不好，全部去掉」。
+        #    槽内互斥这件事由「◉/○ + 整行点 = 选中」本身表达（tooltip 里也写着）。
         layout.addLayout(header)
         if not card.card_options:
             layout.addWidget(_label("这个单位没有改装槽。", "empty-hint", wrap=True))
@@ -271,7 +273,7 @@ class ReadOnlyCardPanel(UnitCardPanel):
         return host
 
     def _option_row(self, group: CardOptionGroup, row: CardOptionRow) -> QWidget:
-        """一项：`◉/○ 名字` + 费用 + 「它改了什么」+ 行尾那颗 `↗`。
+        """一项：`◉/○ 名字` + 费用 + 行尾那颗 `↗`。
 
         ❗ **点这一行 = 选中它**（写 `Options.IsDefault`，槽内互斥）——2026-10-01
         按实机反馈改的口径。用户原话：「右边改装槽，我选中的改装槽，它不会高亮」：
@@ -279,10 +281,17 @@ class ReadOnlyCardPanel(UnitCardPanel):
         以为选中了、卡上的高亮却一点没动。「去看这一行的全部列」挪到行尾那颗 `↗`
         （卡上其它块照旧是"点一下换中栏那一行"）。
 
+        ❗ **例外（2026-12-02 用户点名）**：这一项是「换成**另一个**单位」
+        （`Options.ReplaceUnitId` 指向的不是本单位）时，点它 = **打开那个单位**
+        （整屏跳过去）—— 用户原话：「我希望我在点击小队装备配置时，要转到对应的单位，
+        而不是原单位」。实测单位 367「Spetsnaz VMF」的「小队装备配置」槽 #450：
+        突击 #1618 的 ReplaceUnitId = 367（就是本单位，保持原样那项）、
+        火力支援 #1619 的 ReplaceUnitId = **368**（Spetsnaz VMF 2，+40 → 120）。
+        从前点 #1619 只写 IsDefault、人还停在 367 —— 屏幕上什么也没发生
+        （已经选中时状态栏就一句「已经是这个槽选中的那一项」）。
+
         借来的槽（`group.is_own_slot == False`）**不给选** —— 写它会一起改到槽的主人
-        （口径在 options_page.select_slot_option）。但"点它"要落到**对的那一层**：
-        这一项是"换成另一个单位"（`Options.ReplaceUnitId`）时点它 = **打开那个单位**
-        （整屏跳过去，与军械库那张卡的下拉同一条路）；否则只把中栏换成这一行的全部列。
+        （口径在 options_page.select_slot_option）；换来的是"点它落到对的那一层"。
         实测单位 645（自己没有改装槽，卡上那一组是借 108 的 743）：从前点下去卡上
         一点反应都没有，用户看到的就是"点了不亮"。
         """
@@ -291,21 +300,20 @@ class ReadOnlyCardPanel(UnitCardPanel):
             # 选中态那条 qss：QFrame[role="option-row"][selected="true"]
             host.setProperty("selected", "true")
         picks = bool(group.is_own_slot)
-        #: 借来的槽里这一项是"换成**另一个**单位"时，点它 = **打开那个单位** ——
-        #: 与军械库那张卡同一个手势（`detail_panel._on_option_picked` 第一条路就是
+        #: 这一项是不是「换成**另一个**单位」—— 是的话点它 = **打开那个单位**
+        #: （与军械库那张卡同一个手势：`detail_panel._on_option_picked` 第一条路就是
         #: `variant_requested`），也与用户口径「跳转到单位就整体跳过去」一致
-        #: （`unit_editor_screen.open_unit_row`）。一个字节都不写：那个槽不是本单位的。
+        #: （`unit_editor_screen.open_unit_row`）。`ReplaceUnitId == 本单位` 不算换单位
+        #: （那是"保持原样"那一项），照旧走"选中"。
         opens_unit = (
-            0
-            if picks
-            else (row.replaces_unit_id if row.replaces_unit_id not in (0, self._unit_id) else 0)
+            row.replaces_unit_id if row.replaces_unit_id not in (0, self._unit_id) else 0
         )
-        if picks:
+        if opens_unit:
+            action = f"点它 → 打开单位 #{opens_unit}（这一项 = 换成那个单位）"
+            if not picks:
+                action = f"借来的槽只给看不给选 · {action}"
+        elif picks:
             action = "点这一行 = 选中它（写 Options.IsDefault，槽内互斥）"
-        elif opens_unit:
-            action = (
-                f"借来的槽只给看不给选 · 点它 → 打开单位 #{opens_unit}（这一项 = 换成那个单位）"
-            )
         else:
             action = "借来的槽只给看不给选 · 点它 → 中栏换成这一行"
         tip = [f"Options #{row.option_id} · {action}；点行尾 ↗ 只看不改"]
@@ -356,35 +364,36 @@ class ReadOnlyCardPanel(UnitCardPanel):
         open_it.activated.connect(lambda o=row.option_id: self._navigate("Options", o))
         line.addWidget(open_it, 0)
         box.addLayout(line)
-        # 「它改了什么」单独一行铺满整个宽度（挤在名字右边会被压成四五行，见块 9 那张图）——
-        # 全文同时挂在那一行的 tooltip 上（太长时看得见整句）。
-        summary = row.summary
-        if summary:
-            box.addWidget(_label(summary, "card-note", wrap=True))
-        if picks:
-            # 本单位自己的槽：点整行 = 选中它（外层落到 select_slot_option）。
+        # ❌ 「它改了什么」那行灰字（`row.summary`，例：「Spetsnaz VMF · 换缩略图
+        #    RU_SPECNAZ_VMF_ASVK-Label」）**不画了** —— 用户 2026-12-02 圈着它说
+        #    「检查所有类似于红框里的这种多余的说明文字，观感非常不好，全部去掉」。
+        #    一条都没丢：全文仍在这一行的 tooltip 里（见上面 `tip.extend(effect.text …)`），
+        #    数据来源 `CardOptionRow.summary` 也原样留着（右栏 bench_rail 还在用同一份）。
+        # 整行点一下落到哪一层（三条路互斥，见上面的 docstring）：
+        # ① 这一项 = 换成另一个单位 -> **打开那个单位**（整屏跳过去，2026-12-02 用户点名的口径）；
+        # ② 本单位自己的槽 -> 选中它（外层落到 select_slot_option，写 Options.IsDefault）；
+        # ③ 借来的槽又不是换单位 -> 中栏换成这一行的全部列。
+        if opens_unit:
+            host.activated.connect(lambda u=opens_unit: self._navigate("Units", u))
+        elif picks:
             host.activated.connect(
                 lambda m=group.modification_id, o=row.option_id: self.option_select_requested.emit(
                     m, o
                 )
             )
-        elif opens_unit:
-            host.activated.connect(lambda u=opens_unit: self._navigate("Units", u))
         else:
             host.activated.connect(lambda o=row.option_id: self._navigate("Options", o))
         return host
 
     def _slot_grid(self, group: CardOptionGroup) -> QWidget:
-        """块 10 · **这个选项的 21 个炮塔挂载槽全列出来，一个都不折叠**。
+        """块 10 · 这条选项**真的装了东西**的那几个炮塔挂载槽。
 
-        `group.slots` 恒为 21 格（0..20，`TurretSlotCell`）：亮着的 = 这个槽装着哪座炮塔，
-        暗着的 = 空槽（`Options.TurretNId == 0`）。点一格 -> 中栏换成那一行：
-        装了炮塔的换成那座炮塔（Turrets 的 10 列），空槽换成**这条选项**（改槽位就在它的
-        `TurretNId` 那一格上）。
+        ❗ 2026-12-02 用户口径（红框圈着选项行右边那一串 `1 2 3 … 20`）：
+        「画红框里的数字、说明没有任何意义，去掉」——
+        空槽不再画（它只有槽号，没有任何信息）。装了炮塔的照旧画一格，点它换中栏。
 
-        ❗ **空槽只写槽号**（不是「N 空」），**下面也不再有那句说明**（2026-10-02）：
-        20 个空槽写成「N 空」，连起来就是一条灰字墙 —— 用户圈着那一条问
-        「这里是什么东西？改掉」。21 格本身一格都不少（那是既有口径）。
+        历史：2026-10-02 先把「N 空」压成裸槽号，这次连裸槽号也不画了。
+        `group.slots` 仍是 21 格（0..20），只是**画哪几格**由 `occupied` 决定。
         """
         host = QWidget()
         host.setProperty("role", "card-flow")
@@ -395,36 +404,24 @@ class ReadOnlyCardPanel(UnitCardPanel):
         cells.setProperty("role", "card-flow")
         gap = self._px(TOKENS.spacing.xxs)
         flow = FlowLayout(cells, h_spacing=gap, v_spacing=gap)
-        picked = group.selected
-        option_id = picked.option_id if picked is not None else 0
         for cell in group.slots:
-            flow.addWidget(self._slot_chip(cell, option_id))
+            if not cell.occupied:
+                continue
+            flow.addWidget(self._slot_chip(cell))
         box.addWidget(cells)
         return host
 
-    def _slot_chip(self, cell: TurretSlotCell, option_id: int) -> QLabel:
-        """21 格里的**一格**。名字太长就截断，全文在 tooltip 里。"""
-        if cell.occupied:
-            # ❗ Id 并进格子文字：格子在 FlowLayout 里（一行好几个），**没有"右边"那一格**，
-            #    硬挂徽章会把它挤成两行。全文仍在 tooltip 里。
-            text = f"{cell.slot} {self._clip(cell.label)} #{cell.turret_id}"
-            tooltip = (
-                f"炮塔挂载槽 {cell.slot} → {cell.label}（Turrets #{cell.turret_id}）\n"
-                "点它 → 中栏换成这座炮塔的 10 列"
-            )
-            chip = CardNavLabel(text, "ability-chip", tooltip=tooltip)
-            chip.activated.connect(lambda t="Turrets", r=cell.turret_id: self._navigate(t, r))
-            self._slot_chips.append(chip)
-            return chip
-        # ❗ 空槽**只写槽号**（不再写「N 空」）：20 个空槽连起来就是一条灰字墙 ——
-        #    用户 2026-10-02 圈着那一条问「这里是什么东西？改掉」。
-        #    21 格照样一格不落：空槽是暗的，tooltip 说清"它是空的、点它去哪儿"。
-        chip = CardNavLabel(f"{cell.slot}", "card-note")
-        chip.setToolTip(
-            f"炮塔挂载槽 {cell.slot} 是空的（Options.Turret{cell.slot}Id = 0）\n"
-            "点它 → 中栏换成这条选项的 46 列（要占这个槽就在那一格上填炮塔 Id）"
+    def _slot_chip(self, cell: TurretSlotCell) -> QLabel:
+        """装了炮塔的那一格。名字太长就截断，全文在 tooltip 里。"""
+        # ❗ Id 并进格子文字：格子在 FlowLayout 里（一行好几个），**没有"右边"那一格**，
+        #    硬挂徽章会把它挤成两行。全文仍在 tooltip 里。
+        text = f"{cell.slot} {self._clip(cell.label)} #{cell.turret_id}"
+        tooltip = (
+            f"炮塔挂载槽 {cell.slot} → {cell.label}（Turrets #{cell.turret_id}）\n"
+            "点它 → 中栏换成这座炮塔的 10 列"
         )
-        chip.activated.connect(lambda r=option_id: self._navigate("Options", r))
+        chip = CardNavLabel(text, "ability-chip", tooltip=tooltip)
+        chip.activated.connect(lambda t="Turrets", r=cell.turret_id: self._navigate(t, r))
         self._slot_chips.append(chip)
         return chip
 
@@ -481,11 +478,10 @@ class ReadOnlyCardPanel(UnitCardPanel):
         frame, layout = self._frame("detail-card")
         layout.addWidget(_label(f"🗼 炮塔 › 武器 › 弹种（{len(card.turrets)}）", "detail-section"))
         if not card.turrets:
-            layout.addWidget(
-                _label("这个单位没有炮塔（步兵的武器挂在班组成员上）。", "empty-hint", wrap=True)
-            )
+            # 括号里那半句「（步兵的武器挂在班组成员上）」是讲机制的说明，用户 2026-12-02
+            # 要求这类文字一律去掉 —— 空态本身留着（空白看不出是空还是没画出来）。
+            layout.addWidget(_label("这个单位没有炮塔。", "empty-hint", wrap=True))
             return frame
-        hint = "点任意一层 → 中栏换成那一行的全部列"
         layout.addWidget(
             self._nav_row(
                 f"🚙 {card.title}",
@@ -540,14 +536,10 @@ class ReadOnlyCardPanel(UnitCardPanel):
                             ),
                         )
                     )
-        layout.addWidget(
-            _label(
-                f"{hint}。加武器 / 加弹种 / 删携弹行走左边关系树行尾那几个按钮"
-                "（卡片只读，卡上不给按钮）。",
-                "card-note",
-                wrap=True,
-            )
-        )
+        # ❌ 原来这里还挂着一整段灰字：「点任意一层 → 中栏换成那一行的全部列。加武器 /
+        #    加弹种 / 删携弹行走左边关系树行尾那几个按钮（卡片只读，卡上不给按钮）。」
+        #    —— 用户 2026-12-02「多余的说明文字…全部去掉」；那两句话每一行自己的
+        #    tooltip 里都写着（见上面那几处 tooltip=…），不需要在卡上再铺一遍。
         return frame
 
     # ------------------------------------------------------------------ #

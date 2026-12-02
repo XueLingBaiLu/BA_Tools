@@ -770,6 +770,10 @@ class MainWindow(QMainWindow):
         diag.set_context(page=NAV_PAGES[index] if 0 <= index < len(NAV_PAGES) else "单位编辑器")
         # 面包屑只在编辑器里出现（顶层页没有"上一级"）。
         self._sync_trail()
+        # ❗ 回到军械库 = 把编辑那边写过的改动现补到这面墙上（没有改动时是空操作）。
+        #    走的是**页**而不是某一个按钮：面包屑「军械库」、顶栏页签、Esc 三条路都到这儿。
+        if index == PAGE_ARMORY:
+            self._armory.activate()
 
     # ------------------------------------------------------------------ #
     # 面包屑 + 保存胶囊
@@ -1580,12 +1584,19 @@ class MainWindow(QMainWindow):
         self._instance = self._dataset.instance(path_id)
         # 写盘通道先认这份实例 —— 别的页 set_instance 时会顺着它建变更集。
         self._edit_session.set_instance(self._instance)
-        self._armory.set_instance(self._instance)
         self._unit_editor.set_instance(self._instance)
         self._country.set_instance(self._instance)
         self._spec.set_instance(self._instance)
         self._browser.set_instance(self._instance)
         self._search_panel.set_instance(self._instance)
+        # ❗ **必须排在 `_unit_editor.set_instance` 之后**（实测踩过）：编辑器那一句里又调了
+        #    一次 `session.set_instance(...)` —— `EditSession` 会**换一个新的 Changeset**
+        #    （见 `edit_session.set_instance`）。军械库要是先接、后换，它手里那份就是**旧的**，
+        #    而旧账本的订阅永远收不到编辑器的写入 —— 症状与修之前一模一样（克隆出来的单位
+        #    点开还是「未选择单位」，2026-12-02 实测：脏标记一直是 False、卡墙少一张卡）。
+        # 军械库接**编辑器那份账本**（同一个 Changeset 对象）：整单位克隆 / 改名这些写入
+        # 发生在别的页，军械库自己造的那份账本永远收不到（见 `ArmoryScreen.set_instance`）。
+        self._armory.set_instance(self._instance, changeset=self._edit_session.changeset)
         self._instance_label.setText(f"实例：{path_id}" + self._missing_columns_note())
         diag.set_context(instance=path_id)
         self._sync_instance_menu()
@@ -1680,8 +1691,9 @@ class MainWindow(QMainWindow):
         刚改完的样子（旧口径的"离开即还原"是自动保存之前的规则）。
         """
         message = self._unit_editor.leave()
+        # 回军械库 = 走 show_page（它里面会 `_armory.activate()`）——
+        # 编辑器里克隆 / 改名写过的东西在这一步落到卡墙与右卡上，不再需要另叫一次 refresh。
         self.show_page(PAGE_ARMORY)
-        self._armory.refresh()
         if message:
             self._status_label.setText(message)
 

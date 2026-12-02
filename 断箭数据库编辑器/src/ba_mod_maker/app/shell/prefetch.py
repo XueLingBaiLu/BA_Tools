@@ -59,10 +59,7 @@ class PrefetchSplash(QDialog):
         title.setFont(ui_font(TOKENS.typography.size_lg, bold=True))
         layout.addWidget(title)
 
-        hint = QLabel(
-            "首次运行要从游戏资源里取出全部图标（约 1500 张）。\n"
-            "取完之后启动就是秒开，滚动也不会再等。"
-        )
+        hint = QLabel("首次运行要取出全部图标（约 1500 张），之后启动秒开。")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 

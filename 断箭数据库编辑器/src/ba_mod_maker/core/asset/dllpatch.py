@@ -692,11 +692,15 @@ class PatchStatus:
     def can_restore(self) -> bool:
         return self.has_backup and self.state is not PatchState.NOT_INSTALLED
 
-    def summary_lines(self) -> list[str]:
+    def summary_lines(self, *, warnings: bool = True) -> list[str]:
         """给人看的几行。CLI 与 GUI 共用，避免两处措辞不一致。
 
         2026-11-26 用户口径「别那么多字」：压到 5~7 行；红线 HEAD＋原因仍逐条在
         （tests/test_online_redline.py 钉着），版本未收录时点明「打补丁时自动重定位」。
+
+        `warnings=False`：**只给状态那几行**，不带任何 ⚠ / 红线说明 ——
+        GUI 的补丁对话框用这一档（用户 2026-12-02：「我不要这种一大堆的、烦人的说明」）。
+        CLI 仍走默认 True：命令行里没有别的地方能看见红线，那一档必须留着。
         """
         version_text = (
             self.build.label if self.build is not None else "未收录（打补丁时自动重定位）"
@@ -710,6 +714,8 @@ class PatchStatus:
         ]
         if self.has_backup:
             lines.append(f"备份 : {self.backup.name}")
+        if not warnings:
+            return lines
         # 未收录 + 非原版状态：把「游戏更新过」点出来（⛔ 不许让人以为是自己搞坏的）。
         if self.build is None and self.state in (PatchState.MODIFIED, PatchState.NO_BACKUP):
             lines.append("⚠ 可能游戏更新过（或别的工具改过）—— 打补丁时会自动重定位")

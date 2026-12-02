@@ -477,14 +477,9 @@ class HardpointView:
                 return cell
         return None
 
-    @property
-    def summary(self) -> str:
-        """格子矩阵下面那一句（照设计图 ① 的口径：装了 N 件 / 哪几个不归槽管）。"""
-        parts = [f"21 个挂载槽，装了 {self.loaded_count} 件"]
-        unclaimed = self.unclaimed_slots
-        if unclaimed:
-            parts.append("不属于任何改装槽：" + "、".join(str(slot) for slot in unclaimed))
-        return " · ".join(parts)
+    # ❌ 这里原来有个 `summary` 属性：「21 个挂载槽，装了 N 件 · 不属于任何改装槽：1、2、…、20」。
+    #    用户 2026-12-02 圈着那一行说「画红框里的数字、说明没有任何意义，去掉」——
+    #    整条删掉（界面那边 `_foot` 也一起删了）。
 
 
 def hardpoint_view(data: CardData, unit_id: int) -> HardpointView:

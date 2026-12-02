@@ -444,7 +444,6 @@ class WeaponPage(EditorPage):
         box.addWidget(self._head(context))
         box.addWidget(self._mounts_section(context))
         box.addWidget(self._ammo_section(context))
-        box.addWidget(self._note())
         box.addStretch(1)
         return host
 
@@ -501,13 +500,8 @@ class WeaponPage(EditorPage):
                 ("Order", f"顺序：{mount.order}"),
             ):
                 box.addWidget(self._edit_button(CellRef(MOUNT_TABLE, mount.row_id, column), text))
-        note = QLabel(
-            f"{TABLE}.WeaponChannel / WeaponPriority 全库都是 0（占位）——"
-            f"载具真正读的是上面这两个值（{MOUNT_TABLE}）。"
-        )
-        note.setProperty("role", "muted")
-        note.setWordWrap(True)
-        box.addWidget(note)
+        # ❌ 原来这里还有一条脚注（"WeaponChannel / WeaponPriority 全库都是 0（占位）——
+        #    载具真正读的是上面这两个值"）—— 用户 2026-12-02「一堆说明全部去掉」。
         box.addWidget(self._back_button())
         return frame
 
@@ -558,10 +552,7 @@ class WeaponPage(EditorPage):
         box.addWidget(head)
         mounts = self.mounts()
         if not mounts:
-            hint = QLabel(
-                "这个单位没有把它装在炮塔上。\n"
-                "（步兵武器走 SquadWeapons —— 班用武器不在这里；也可以从卡片上的武器行进。）"
-            )
+            hint = QLabel("这个单位没有把它装在炮塔上。")
             hint.setProperty("role", "muted")
             hint.setWordWrap(True)
             box.addWidget(hint)
@@ -638,17 +629,9 @@ class WeaponPage(EditorPage):
         outer.addWidget(place)
         return host
 
-    def _note(self) -> QWidget:
-        groups = " → ".join(title for title, _columns in FIELD_GROUPS)
-        note = QLabel(
-            f"右栏 40 列按功能分组显示：{groups}。\n"
-            f"{TABLE}.WeaponChannel / WeaponPriority 是全表同值的占位列 ——"
-            "真值在「装在哪」那条挂载行里。\n"
-            f"携弹量在 {LINK_TABLE}.Quantity，不在弹药行上。"
-        )
-        note.setProperty("role", "muted")
-        note.setWordWrap(True)
-        return note
+    # ❌ 这里原来有个 `_note()`：右栏 40 列怎么分组 / WeaponChannel 是占位列 /
+    #    携弹量在 LINK_TABLE.Quantity —— 三行讲机制的灰字。用户 2026-12-02
+    #    「我不要这种一大堆的、烦人的说明，全部去掉」：整段删掉，页面上不再铺说明。
 
     # ------------------------------------------------------------------ #
     # 取数小工具（都走 context.cell，现取）

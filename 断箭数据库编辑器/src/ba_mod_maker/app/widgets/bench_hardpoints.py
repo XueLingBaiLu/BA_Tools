@@ -91,8 +91,11 @@ from ba_mod_maker.core.edit.refs import CellRef
 #: 抬头 = **折叠栏的名字**（用户 2026-11-11：「这个折叠栏的名字就叫『挂载槽』」——
 #: 「（一个都不折叠）」那截不要了）；圈码由 bench_page._number_sections 按位置现生成。
 TITLE = "① 挂载槽"
-#: 抬头右边那句灰字（设计图原文）。
-HINT = "当前 N 个改装槽选中项各自占的槽 —— 空的也画出来"
+#: 抬头右边那句灰字 —— **删掉了**（用户 2026-12-02：「检查所有类似于红框里的这种多余的
+#: 说明文字，观感非常不好，全部去掉」）。原来那句是
+#: 「当前 N 个改装槽选中项各自占的槽 —— 空的也画出来」，纯讲界面、又不落在某一张表上，
+#: 按新口径一律不留（还要看的说明在 tooltip / 右栏）。
+HINT = ""
 #: 抬头那颗主动作按钮上的字（设计图：`＋ 加一个挂载`）。
 ADD_TEXT = "＋ 加一个挂载"
 
@@ -366,11 +369,9 @@ class HardpointsBench(QWidget):
         self._grid_layout.setSpacing(TOKENS.spacing.xs)
         self._section.body_layout().addWidget(self._grid_box)
 
-        self._foot = QLabel("")
-        self._foot.setProperty("role", "muted")
-        self._foot.setContentsMargins(TOKENS.spacing.sm, 0, TOKENS.spacing.sm, TOKENS.spacing.sm)
-        self._foot.setVisible(False)
-        self._section.body_layout().addWidget(self._foot)
+        # ❌ 这里原来还有一条 `_foot`（「21 个挂载槽，装了 N 件 · 不属于任何改装槽：
+        #    1、2、…、20」）。用户 2026-12-02 圈着它说「画红框里的数字、说明没有任何意义，
+        #    去掉」—— 整条删掉（`HardpointView.summary` 也一起删了，见 viewmodel 那边）。
         root.addStretch(1)
 
         self.refresh()
@@ -440,9 +441,13 @@ class HardpointsBench(QWidget):
             self.refresh()
             return
         self._view = view
-        for card, cell in zip(self._cards, view.cells, strict=True):
-            card.apply_cell(cell)
-        self._sync_foot()
+        # ❗ 2026-12-02 起画出来的只有**装了东西的槽**（用户：「数字、说明没有任何意义，去掉」）——
+        #    所以这里按槽号对，不能拿 21 格的 view.cells 去 zip 那几张卡（会多出来）。
+        #    装了/卸了 = 结构变了，上面那句 `structure_key` 已经把它送回 refresh()。
+        for card in self._cards:
+            cell = view.cell_at(card.slot)
+            if cell is not None:
+                card.apply_cell(cell)
         self._sync_selection()
 
     # ------------------------------------------------------------------ #
@@ -480,9 +485,6 @@ class HardpointsBench(QWidget):
         """抬头那颗「＋ 加一个挂载」。"""
         return self._add
 
-    def foot_text(self) -> str:
-        return self._foot.text() if self._foot.isVisibleTo(self) else ""
-
     def selected_slot(self) -> int:
         """现在选中的槽号（-1 = 一个都没选）。"""
         return self._selected
@@ -498,16 +500,26 @@ class HardpointsBench(QWidget):
     # ------------------------------------------------------------------ #
 
     def _rebuild(self) -> None:
-        """重建 21 个格子（**结构变了**才走这条）。"""
+        """重建格子（**结构变了**才走这条）。
+
+        ❗ 2026-12-02 用户口径（圈着 21 格里那 20 片「N 不属于任何改装槽」）：
+        「画红框里的数字、说明没有任何意义，去掉」——
+        现在**只画真的挂了东西的槽**；空槽 / 不属于任何改装槽的格不再画（它们只有槽号
+        和一句"不归任何槽管"，没有任何信息）。「＋ 加一个挂载」仍然自己找第一个空位。
+        """
         self._clear_slots()
         self._drawn_key = structure_key(self._view)
         if self._view is None:
             self._grid_layout.addWidget(BenchEmpty(NO_UNIT_TEXT))
-            self._foot.setVisible(False)
+            return
+        mounted = [cell for cell in self._view.cells if cell.loaded]
+        if not mounted:
+            self._grid_layout.addWidget(BenchEmpty("还没有挂载。"))
+            self._sync_selection()
             return
         grid = BenchGrid()
         cards: list[_HardpointCard] = []
-        for cell in self._view.cells:
+        for cell in mounted:
             card = _HardpointCard(cell)
             card.activated.connect(lambda slot=cell.slot: self._emit_select(slot))
             card.remove_requested.connect(lambda slot=cell.slot: self.clear_slot(slot))
@@ -518,7 +530,6 @@ class HardpointsBench(QWidget):
         self._host = host
         self._cards = tuple(cards)
         self._grid_layout.addWidget(host)
-        self._sync_foot()
         self._sync_selection()
 
     def _clear_slots(self) -> None:
@@ -533,11 +544,6 @@ class HardpointsBench(QWidget):
         self._grid = None
         self._host = None
         self._cards = ()
-
-    def _sync_foot(self) -> None:
-        text = self._view.summary if self._view is not None else ""
-        self._foot.setText(text)
-        self._foot.setVisible(bool(text))
 
     def _sync_selection(self) -> None:
         for card in self._cards:

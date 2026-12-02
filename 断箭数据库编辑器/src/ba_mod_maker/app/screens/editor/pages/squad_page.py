@@ -330,14 +330,11 @@ class SquadPage(EditorPage):
             box.addWidget(self._build_empty_hint())
             box.addStretch(1)
         box.addWidget(self._build_add_button())
-        box.addWidget(_note(self._weight_note()))
-        box.addWidget(
-            _note(
-                "⚠ 步兵武器那条不变量：SquadMembers 用到的每一门枪，都必须在同单位的"
-                " SquadWeapons 里（单向包含）。违反会在立绘上冒校验角标 —— 由规则引擎守。"
-            )
-        )
-        box.addWidget(_note("主武器 / 副武器都是外键 —— 按名字搜、不填 Id；显示的一律是名字。"))
+        # ❌ 这里原来压着三行灰字说明（重量怎么算 / 步兵武器单向包含那条不变量 /
+        #    主副武器是外键）—— 用户 2026-12-02 截图圈着它们说
+        #    「我不要这种一大堆的、烦人的说明，全部去掉」。
+        #    信息没丢：重量那条在右上角计数器的 tooltip 里；不变量由规则引擎自己冒校验角标；
+        #    外键那条在每一格的 tooltip 里（`_edit_cell` 那一排按钮的 setToolTip）。
         return host
 
     def _build_title_row(self) -> QWidget:
@@ -387,11 +384,7 @@ class SquadPage(EditorPage):
         return scroll
 
     def _build_empty_hint(self) -> QWidget:
-        hint = QLabel(
-            "这个单位没有班组成员行 —— SquadMembers 里没有一行 UnitId 指向它。\n"
-            "载具 / 飞机本来就没有：他们的人员走炮塔与运输，不是这一套。"
-            "（数据源实测：1134 行班成员只覆盖 194 个单位，全是步兵。）"
-        )
+        hint = QLabel("这个单位没有班组成员行。")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         return hint
@@ -414,13 +407,6 @@ class SquadPage(EditorPage):
         button.clicked.connect(self._add_member)
         self._add_button = button
         return button
-
-    def _weight_note(self) -> str:
-        return (
-            f"复制最后一行、给一个新 Id —— 卡片「成员数」+1、重量 +{INFANTRY_WEIGHT_PER_MEMBER}。"
-            f"（步兵重量 = {INFANTRY_WEIGHT_PER_MEMBER} × 人数，不是 Units.Weight 那一列"
-            " —— 步兵那列恒为 1）"
-        )
 
     # ------------------------------------------------------------------ #
     # 动作（成功不弹窗：changed 信号 + last_message）
@@ -528,13 +514,6 @@ class SquadPage(EditorPage):
         return (
             f"选中第 {position} 名之后 · {TABLE}#{self._selected} · {len(self.entries_cells())} 列"
         )
-
-
-def _note(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("role", "muted")
-    label.setWordWrap(True)
-    return label
 
 
 __all__ = ["TABLE", "MemberRow", "SquadPage"]

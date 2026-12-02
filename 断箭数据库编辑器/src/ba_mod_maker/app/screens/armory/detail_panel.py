@@ -795,6 +795,22 @@ class UnitCardPanel(QFrame):
         self._selected = {}
         self.clear()
 
+    def invalidate_data(self) -> None:
+        """丢掉手里那份**读缓存**（Id 索引 / 按列倒排 / 显示名）。
+
+        为什么要有这个公开入口：`CardData` 里那几份索引是**建一次反复用**的，
+        而往表里**插行 / 删行 / 改名**的（整单位克隆、另存为模板、行删除…）都在
+        **别的页**（单位编辑器 / 数据表页）。谁写完谁通知不了这面墙，
+        于是这里留一条"重读"，由外层在**回到军械库**时叫一次（`ArmoryScreen.activate`）。
+
+        ❗ 实测症状（用户 2026-12-0x 报的「克隆一个单位后再点它，右边显示未选择单位」）：
+        不丢缓存时 `Rows.by_id(新 Id)` 查的是克隆**之前**建的那份字典 -> None，
+        `build_unit_card` 就按"这个单位不存在"返回 None，面板清空
+        （`_work/uX/probe_clone_stale.py`）。
+        """
+        if self._data is not None:
+            self._data.invalidate()
+
     def set_icons(self, icons: IconCache | None) -> None:
         self._icons = icons
         if icons is not None:
@@ -1196,6 +1212,17 @@ class UnitCardPanel(QFrame):
         except Exception as exc:  # noqa: BLE001 - 兜底：绝不能让面板停在别的单位上
             self._show_failure(unit_id, exc)
             return
+        if card is None:
+            # ❗ 查不到**不等于**这个单位不存在：手里那份 Id 索引可能是别处写库**之前**
+            #    建的（克隆 / 另存模板 / 行删除都发生在别的页）。丢一次缓存重读，
+            #    还是查不到才认（判据：克隆出来的单位点得开 ——
+            #    tests/test_armory_after_clone.py）。
+            self.invalidate_data()
+            try:
+                card = build_unit_card(self._data, unit_id, selected=self._selected or None)
+            except Exception as exc:  # noqa: BLE001
+                self._show_failure(unit_id, exc)
+                return
         if card is None:
             self.clear()
             return

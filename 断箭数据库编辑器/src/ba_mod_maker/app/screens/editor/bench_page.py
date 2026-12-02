@@ -315,7 +315,10 @@ class BenchPage(EditorPage):
             #    从前在这里传「② 改装槽…」，块自己再存一个编号就等于两份真相。
             self.bench_slots = SlotsBench(
                 collapsed=True,
-                hint="Modifications / Options · 一行一个槽 · 显示当前选中项；选项多，展开再选",
+                # 灰字只留表名（用户 2026-12-02：「多余的说明文字…全部去掉」）——
+                # 原来是「Modifications / Options · 一行一个槽 · 显示当前选中项；选项多，
+                # 展开再选」。
+                hint="Modifications / Options",
             )
             # ❗ 用户 2026-10-02（截图停在「炮塔模板 #725」上）：「**在改装槽下，我还要能继续
             #    修改武器和弹药**」—— 这块 `TurretsBench` 自己写着「载具 / 直升机 / 固定翼共用」，
@@ -343,7 +346,9 @@ class BenchPage(EditorPage):
             self.bench_turrets = TurretsBench()
             # 载具的改装槽选项少（实测 1–8 个），不折叠。
             self.bench_slots = SlotsBench(
-                hint="Modifications / Options · 选中哪一项决定这台车装什么",
+                # 灰字只留表名（用户 2026-12-02：「多余的说明文字…全部去掉」）——
+                # 原来是「Modifications / Options · 选中哪一项决定这台车装什么」。
+                hint="Modifications / Options",
             )
             self.bench_transport = TransportBench()
             widgets = (
@@ -650,7 +655,18 @@ class BenchPage(EditorPage):
 
         （三栏那一页的卡是可导航的；编成台按用户定的分工把它降成纯预览 ——
         设计稿左栏写着「卡上不给点」。）
+
+        ❗ **一个例外（2026-12-02 用户点名）**：点到**另一个单位**（`Units` 且不是本单位）
+        = 整屏换过去。这一下不是"看某一行的全部列"，而是"这个单位其实是那一个" ——
+        用户原话：「我希望我在点击小队装备配置时，要转到对应的单位，而不是原单位」。
+        实测单位 367「Spetsnaz VMF」的小队装备配置槽 #450：火力支援 #1619 的
+        `ReplaceUnitId` = **368**（`_work/uX` 探针读数）。交给 `unit_requested`
+        （`unit_editor_screen._ensure_bench` 里接到 `open_unit_row`，整屏换）。
         """
+        current = self._context.unit_id if self._context is not None else -1
+        if table == "Units" and int(row_id) != int(current):
+            self.unit_requested.emit(int(row_id))
+            return
         self.status_message.emit(
             f"左边这张卡是只读预览（{table} #{row_id}）——改数据在编成台里，"
             "看某一行的全部列点中栏那一行。"

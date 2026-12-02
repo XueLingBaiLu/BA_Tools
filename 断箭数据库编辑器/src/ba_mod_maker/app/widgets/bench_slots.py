@@ -94,7 +94,10 @@ STATS_HINT = "UnitArmors · UnitPropulsions · UnitAbilities"
 #: 改装槽抬头的**默认值**（❌ 不带编号）：载具 / 飞机摆 ②，步兵摆 ⑧
 #: —— 编号由 bench_page 按位置写，块自己写死就会出现两个说法。
 SLOTS_TITLE = "改装槽（槽内互斥）"
-SLOTS_HINT = "Modifications / Options · 选中哪个决定这个班变成什么"
+#: 抬头右边那句灰字 —— 只留**表名**。
+#: 用户 2026-12-02：「检查所有类似于红框里的这种多余的说明文字，观感非常不好，全部去掉」——
+#: 原来那句是「Modifications / Options · 选中哪个决定这个班变成什么」。
+SLOTS_HINT = "Modifications / Options"
 
 #: 选项那一行前面的圆圈：「●」= 这个槽现在选中的就是它。
 MARK_ON = "●"

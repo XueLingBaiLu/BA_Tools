@@ -718,9 +718,19 @@ class InlineEditor(QFrame):
         等于没设。于是"点开一格 -> 直接打字"第一次打不进去，得再点一下才生效
         （用户 2026-09-29 实测报的："第一次输不进去，还得再点一下，很难用"）。
 
-        调用点：`widgets/row_entries.EntryRow.attach_editor` 与
-        `screens/editor/ammo_block.AmmoLine.attach_editor`。
+        ❗ 2026-12-02 用户口径（右栏「单位大类 / 军械库分类 / 专精可用性」那几格）：
+        「这种要我选择的，我需要点两次才能改，能不能只点一次？」
+        ⇒ **选值类**的编辑器点开就把候选铺出来，不用再点第二下：
+        - 位掩码（`_MaskSelector`）→ 直接展开勾选列表；
+        - 不可输入的下拉（枚举）→ `showPopup()` 把候选铺下来。
+
+        调用点：`widgets/row_entries.EntryRow.attach_editor`、
+        `widgets/bench_rail.attach_editor`、`screens/editor/ammo_block.AmmoLine.attach_editor`、
+        `screens/editor/bench_page._open_rail_editor`。
         """
+        if self._mask_selector is not None and not self._mask_selector.is_expanded():
+            # 位掩码：点开 = 展开（它自己那颗按钮的 clicked 也走同一个 toggle）
+            self._mask_selector.toggle()
         target = self.input_widget
         if target is None:
             return
@@ -735,6 +745,9 @@ class InlineEditor(QFrame):
             line = target.lineEdit()
             if line is not None:
                 line.selectAll()
+        elif isinstance(target, QComboBox):
+            # 不可输入的下拉 = 纯枚举：点开就把候选铺出来（省掉用户那第二下）
+            target.showPopup()
 
     # ------------------------------------------------------------------ #
     # 焦点：点到别处就收工（没有按钮，这是唯一的"离开"手势）

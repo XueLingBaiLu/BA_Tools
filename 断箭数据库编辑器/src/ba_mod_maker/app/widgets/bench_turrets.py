@@ -99,7 +99,9 @@ TITLE = "① 本单位的炮塔 → 武器 → 弹药"
 HINT = "改装「{option}」填了 {count} 个炮塔槽"
 #: 没有"当前改装选项"时那句：抬头不能把一个带花括号的模板直接画出去
 #: （步兵变体 645 就走到这儿 —— 它自己 0 条 Modifications）。
-HINT_NO_OPTION = "本单位没有自己的改装选项 —— 炮塔按 TurretUnits 的缺省名单画"
+#: ❗ 灰字只留**表名**（用户 2026-12-02：「多余的说明文字…全部去掉」）——
+#: 原来是「本单位没有自己的改装选项 —— 炮塔按 TurretUnits 的缺省名单画」。
+HINT_NO_OPTION = "TurretUnits"
 
 ADD_TURRET_TEXT = "＋ 加一座炮塔"
 #: 行尾工具：两个 ＋（图标单字 + tooltip 说清）＋ 弹药行的「×数量」。
@@ -112,7 +114,9 @@ TIP_ADD_AMMO = "给这门武器加一种弹：就地冒候选（一行 = 武器 
 TIP_QUANTITY = "点我改携弹量（就地改，没有确认按钮）"
 
 NO_UNIT_TEXT = "（还没有打开单位）"
-NO_TURRET_TEXT = "这个单位没有炮塔（步兵的武器挂在班组成员身上）"
+#: 空态：只留"没有"这件事。括号里那半句「（步兵的武器挂在班组成员身上）」是讲机制的说明，
+#: 用户 2026-12-02 要求这类文字一律去掉（与 `readonly_card` 那张卡同一条）。
+NO_TURRET_TEXT = "这个单位没有炮塔"
 
 #: 层级缩进一档（与 `bench_loadout.AMMO_INDENT` 同一档 = spacing.lg）。
 LEVEL_INDENT = TOKENS.spacing.xl

@@ -79,7 +79,10 @@ from ba_mod_maker.core.edit.refs import CellRef
 
 #: 抬头的两行字 —— 设计图 ② 那一块原话（用例按它断言，别在别处再抄一遍）。
 TITLE = "② 班用武器与弹药"
-HINT = "一件武器一行，弹挂在它下面（WeaponAmmunitions 按「班 × 武器」）"
+#: 抬头右边那句灰字 —— 只留**表名**（与 ③–⑦ 的 ArmorUnits / UnitPropulsions 同一口径）。
+#: 用户 2026-12-02：「检查所有类似于红框里的这种多余的说明文字，观感非常不好，全部去掉」——
+#: 原来那句是「一件武器一行，弹挂在它下面（WeaponAmmunitions 按「班 × 武器」）」。
+HINT = "WeaponAmmunitions"
 ADD_WEAPON_TEXT = "＋ 加一件武器"
 #: 武器行尾那颗「＋」：**给这门枪**加一种弹（设计图里是光一颗 ＋，含义写在 tooltip 里）。
 ADD_AMMO_TEXT = "＋"

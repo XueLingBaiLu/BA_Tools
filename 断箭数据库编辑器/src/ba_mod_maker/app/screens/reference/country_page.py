@@ -87,12 +87,8 @@ class CountryPage(QWidget):
         head.addStretch(1)
         root.addLayout(head)
 
-        self._hint = _label(
-            "国旗是游戏包里的真图（cache/icons/flags）；没图的写「（空）」。"
-            "点格子就地改；改动只进缓存，点顶栏「💾 保存」才落盘。",
-            "muted",
-        )
-        root.addWidget(self._hint)
+        # ❌ 页头原来挂着一句长说明（国旗哪来的 / 没图写（空）/ 改动只进缓存要点保存）——
+        #    用户 2026-12-02「一堆说明全部去掉」。
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)

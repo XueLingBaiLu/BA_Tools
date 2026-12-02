@@ -76,10 +76,7 @@ class LogDialog(QDialog):
         self._path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self._path)
 
-        hint = QLabel(
-            "产品出问题时，把这几行连同下面那段一起发给助手就够定位了"
-            "（未捕获异常、Qt 告警、卡片装配/写盘这些关键动作都在里面）。"
-        )
+        hint = QLabel("把下面那段整段复制给助手，就能定位问题。")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         root.addWidget(hint)
@@ -178,10 +175,7 @@ class DebugDialog(QDialog):
         # 真机走查抓到的那个缺陷（默认态三行字各自悬在一大片空白里）的一半成因；
         # 另一半是下面那条 `self._gap`（明细区藏着时没人吃空间）。
 
-        hint = QLabel(
-            "产品出问题时点「📋 复制诊断」，把剪贴板里那一段整段粘给助手就够定位了"
-            "（一行体检 ＋ 环境变量 ＋ 最近事件）。"
-        )
+        hint = QLabel("点「📋 复制诊断」，把剪贴板里那段粘给助手。")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         root.addWidget(hint)

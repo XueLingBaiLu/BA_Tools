@@ -1,8 +1,8 @@
-"""编成台 ① 「这个班」：格子矩阵，**一格 = 一个兵**。
+"""编成台 ① 「班组成员」：格子矩阵，**一格 = 一个兵**。
 
 出处：docs/交接-2026-10-01-单位编成台设计.md §3 口径 3 + 图 docs/设计稿-编成台-步兵.png。
 
-    ① 这个班   SquadMembers · 一格 = 一个兵 · 图标 = 游戏原生 HUDIcon   [＋ 加一名兵][⧉ 复制这一名]
+    ① 班组成员   SquadMembers   [＋ 加一名兵][⧉ 复制这一名]
     ┌ 01 ✕ ┐┌ 02 ✕ ┐┌ 03 ✕ ┐ …            <- 序号（01..14，Id 升序）+ 右上 ✕
     │ [图]Mk18 CQBR │                        <- 主武器：Weapons.HUDIcon + 名字
     │ [图]M1014     │                        <- 副武器；0 -> 「没有副武器」（不是空白）
@@ -52,9 +52,14 @@ from ba_mod_maker.app.widgets.bench_kit import (
 from ba_mod_maker.core.assets.families import WEAPON_ICON_FAMILY
 from ba_mod_maker.core.errors import BaModMakerError
 
-#: 抬头（照设计稿原字）。
-TITLE = "① 这个班"
-HINT = "SquadMembers · 一格 = 一个兵 · 图标 = 游戏原生 HUDIcon"
+#: 抬头（照设计稿原字）。用户 2026-12-02：「**「这个班」改成「班组成员」**」。
+TITLE = "① 班组成员"
+#: 抬头右边那句灰字 —— 只留**表名**。
+#: 用户 2026-12-02（圈着后半句截图）：「检查所有类似于红框里的这种多余的说明文字，
+#: 观感非常不好，全部去掉」—— 原来那句是
+#: 「SquadMembers · 一格 = 一个兵 · 图标 = 游戏原生 HUDIcon」，前半截是表名（与 ③–⑦ 的
+#: ArmorUnits / UnitPropulsions 同一列口径），后半截是讲界面的，删掉。
+HINT = "SquadMembers"
 
 #: 格的尺寸 —— 与 bench_kit.SlotCard 的默认一致（152 宽 × 104 高）。一格装三样：
 #: 序号 + 两行枪（图标 + 名字）+ 一行脚注。一行排几格由 FlowLayout 按中栏宽度自己换行
@@ -67,7 +72,7 @@ NOT_IN_EDITOR = "还没进单位 —— 选中一个单位之后这里画出他�
 
 
 class SquadBench(QWidget):
-    """① 这个班：14 格一屏排开，一格一个兵。
+    """① 班组成员：14 格一屏排开，一格一个兵。
 
     对外两个信号（见类属性）与下面那几个读数方法；装配见 BenchPage（Lead 那边）。
     """
