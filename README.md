@@ -1,4 +1,6 @@
-## <span style="color:skyblue">断箭工具包
+## <span style="color:skyblue">断箭mod制作工具
+
+主要由大肥鱼(DeepSeek)和千问做的断箭mod制作工具
 
 此断箭工具包，目前包含五款软件：
 
