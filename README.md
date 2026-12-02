@@ -19,7 +19,6 @@ cd BA_Tools\断箭数据库编辑器
 uv sync --all-extras
 ```
 
-<<<<<<< HEAD
 ## <span style="color:skyblue">服务端与客户端
 
 服务端与客户端开放的端口为：
