@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using GalaxyCoreCommon;
 using GalaxyCoreCommon.InternalMessages;
@@ -17,10 +18,29 @@ public static class SelfTest
 {
     private static string Workspace()
     {
-        // bin/Debug/net10.0 → 上 5 级 = 断箭服务端 → 上 1 级 = 工作区根
+        // ⚠ 2026-12-03 实测：仓被搬进 `BA_Tools\` 之后，"上 6 级"落在 `BA_Tools`（不是工作区根），
+        //    于是 official bins 那一条恒红（找 `<仓>\归档\…` 找不到）—— 不是数据缺，是层数变了。
+        //    改成：从输出目录一路向上找**带工作区标记**的目录（归档 / DataBaseCompiled / 参考件 任一）。
         string ov = Environment.GetEnvironmentVariable("BA_WORKSPACE");
         if (!string.IsNullOrEmpty(ov)) return Path.GetFullPath(ov);
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 10 && dir != null; i++, dir = dir.Parent)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "归档"))
+                || Directory.Exists(Path.Combine(dir.FullName, "DataBaseCompiled"))
+                || Directory.Exists(Path.Combine(dir.FullName, "参考件")))
+                return dir.FullName;
+        }
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+    }
+
+    // 仓根（含 src\BaServer 的那一级）。⛔ 不从「工作区根 + 断箭服务端」拼 —— 仓搬进 BA_Tools 后就断了。
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 10 && dir != null; i++, dir = dir.Parent)
+            if (Directory.Exists(Path.Combine(dir.FullName, "src", "BaServer"))) return dir.FullName;
+        return AppContext.BaseDirectory;
     }
 
     public static int Run()
@@ -33,6 +53,10 @@ public static class SelfTest
         }
 
         Check("PlayerIds.FNV1a", PlayerIds.SelfTest());
+        // ⚠ 2026-12-03：202 重建只能靠反射调 SDK 的 internal `SendInternalMessageToAll`（没有 public 入口），
+        //   SDK 一改签名这条链会**静默失效** ⇒ 必须有一条闸钉住"这个内部通道还解析得到"。
+        Check("SDK internal 202 channel resolvable (reflection)", Host.TryResolve202Api(out _, out string why202)
+              || Fail202(why202));
         Check("WorldState记账(占点/中立化/经济)", Room.WorldState.SelfTest());
         Check("WarGoals公式(阈值/相位分/补偿/胜负查表/81:11定宽)", World.WarGoalsRules.SelfTest());
         Check("经验公式(Lua移植/保底100/倍率70×1.5 Skirmish×0.5)", World.ExpCalculator.SelfTest());
@@ -98,12 +122,42 @@ public static class SelfTest
                 && ls.Options != null && ls.Options.LobbyType == LobbyType.Skirmish);
 
             // ── parity 闸：我们的构建器 vs 官方字节（唯一行为标尺）──
-            // 官方 202 内嵌 Options = 建房初始态（AllowedCountries=Random×2，无 public options）
-            //   = 我们 LobbyModel.Build 的 Skirmish 默认值 ⇒ 序列化必须逐字节相等。
+            // 官方 202 内嵌 Options = 建房初始态（AllowedCountries=Random×2，无 public options）。
+            // ⚠ 2026-12-03 实测：整包逐字节比是**永远过不了**的——`LobbyModel.cs:29-35` 按设计把
+            //   AllowedCountries 改成每队一个真实国家（客机大厅靠它拿真实 USA/Russia，[Random] 映射不出
+            //   → 2026-12-01 真机"国家面板反"）。恒红的尺子 = 死了的尺子（1 条红会盖住以后所有回归），
+            //   所以这里把那一项**归一化后**再逐字节比，另用一条闸单独钉住我们的故意偏差。
             var ourLobby = Lobby.LobbyModel.Build(285458, "host", "local lobby", LobbyType.Skirmish);
-            byte[] ourOpt = ourLobby.State.Options.Serialize();
-            byte[] offOpt = ls.Options.Serialize();
-            Check("parity: our Skirmish Options == official 202 embedded Options (bytes)", BytesEqual(ourOpt, offOpt));
+            var ourOptions = ourLobby.State.Options;
+            var officialOptions = ls.Options;
+            var savedOurs = ourOptions.AllowedCountries;
+            var savedOfficial = officialOptions.AllowedCountries;
+            var neutral = new Dictionary<TeamSide, Country[]>
+            {
+                { TeamSide.Alpha, new[] { Country.Random } },
+                { TeamSide.Bravo, new[] { Country.Random } },
+            };
+            ourOptions.AllowedCountries = neutral;
+            officialOptions.AllowedCountries = neutral;
+            byte[] ourOptNorm = ourOptions.Serialize();
+            byte[] offOptNorm = officialOptions.Serialize();
+            ourOptions.AllowedCountries = savedOurs;
+            officialOptions.AllowedCountries = savedOfficial;
+
+            byte[] offOpt = officialOptions.Serialize();
+            Check("parity: our Skirmish Options == official 202 embedded Options (除 AllowedCountries 外逐字节)",
+                  BytesEqual(ourOptNorm, offOptNorm));
+            if (!BytesEqual(ourOptNorm, offOptNorm))
+            {
+                Console.WriteLine("     ours    = " + Diag.Hex(ourOptNorm, 96));
+                Console.WriteLine("     official= " + Diag.Hex(offOptNorm, 96));
+                DiffProtoMembers("Options", ourOptions, officialOptions);
+            }
+            // 我们的**故意偏差**也要有闸：每队恰好 1 个真实国家（≠ Random），否则客机大厅国家映射不出
+            bool poolsOk = savedOurs != null
+                && savedOurs.TryGetValue(TeamSide.Alpha, out var poolA) && poolA != null && poolA.Length == 1 && poolA[0] != Country.Random
+                && savedOurs.TryGetValue(TeamSide.Bravo, out var poolB) && poolB != null && poolB.Length == 1 && poolB[0] != Country.Random;
+            Check("design: AllowedCountries 每队 1 个真实国家(≠Random)（故意偏离官方 Random×2）", poolsOk);
             // 负控：改一个字段必须红（尺子能红才算尺子）
             ourLobby.State.Options.Difficulty = 3;
             Check("parity negative control: Difficulty=3 must differ", !BytesEqual(ourLobby.State.Options.Serialize(), offOpt));
@@ -117,7 +171,15 @@ public static class SelfTest
         catch (Exception ex) { Check("official bins decode: " + ex.Message, false); }
 
         // ── 官方整局抓包 golden parity（tools/parity_official.py 提取，run-20261119-*）──
-        string golden = Path.Combine(Workspace(), "断箭服务端", "tools", "golden");
+        // ⚠ 这一段依赖仓内 `tools\golden\`。发布出来的 exe 跑在 `服务端Release\` 里，没有那份 golden ——
+        //   那边**不是回归环境**，所以整段 skip 并说明，⛔ 不要让它报红（否则"发布件自检"永远是红的，
+        //   尺子就废了）。仓内跑时 golden 目录必须在，缺单个文件仍然红。
+        string golden = Path.Combine(RepoRoot(), "tools", "golden");
+        if (!Directory.Exists(golden))
+        {
+            Console.WriteLine("  skip  golden parity（非仓内运行，找不到 " + golden + "）");
+        }
+        else
         try
         {
             // 投降局 82（011033）：契约往返逐字节 + 字段值（规格 §5.2 ② 样本）
@@ -191,10 +253,71 @@ public static class SelfTest
         return fail;
     }
 
+    private static bool Fail202(string why)
+    {
+        Console.WriteLine("     202 通道解析失败：" + why);
+        return false;
+    }
+
     private static bool BytesEqual(byte[] a, byte[] b)
     {
         if (a == null || b == null || a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
         return true;
+    }
+
+    // 尺子红了要能说出**差在哪**，否则只能猜。按 [ProtoMember] 字段号逐字段比，印出不等的那几个。
+    private static void DiffProtoMembers(string tag, object mine, object theirs)
+    {
+        if (mine == null || theirs == null) { Console.WriteLine("     diff(" + tag + "): null 一侧"); return; }
+        var rows = new System.Collections.Generic.List<(int member, string name, object v1, object v2)>();
+        foreach (var p in mine.GetType().GetProperties())
+        {
+            object attr = null;
+            foreach (var a in p.GetCustomAttributes(false))
+                if (a.GetType().Name == "ProtoMemberAttribute") { attr = a; break; }
+            if (attr == null) continue;
+            int member = 0;
+            var tagProp = attr.GetType().GetProperty("Tag");
+            if (tagProp != null) member = System.Convert.ToInt32(tagProp.GetValue(attr));
+            object v1 = null, v2 = null;
+            try { v1 = p.GetValue(mine); v2 = p.GetValue(theirs); } catch { continue; }
+            rows.Add((member, p.Name, v1, v2));
+        }
+        rows.Sort((x, y) => x.member.CompareTo(y.member));
+        int shown = 0;
+        foreach (var r in rows)
+        {
+            string s1 = Fmt(r.v1), s2 = Fmt(r.v2);
+            if (s1 == s2) continue;
+            Console.WriteLine("     diff #" + r.member + " " + r.name + ": ours=" + s1 + " official=" + s2);
+            if (++shown >= 12) { Console.WriteLine("     …(只列前 12 条)"); break; }
+        }
+        if (shown == 0) Console.WriteLine("     diff(" + tag + "): 字段值全同 ⇒ 差异只在序列化层（数组/字典顺序或 null vs 空）");
+    }
+
+    private static string Fmt(object v)
+    {
+        if (v == null) return "null";
+        if (v is byte[] ba) return "byte[" + ba.Length + "]=" + Diag.Hex(ba, 48);
+        if (v is System.Collections.IDictionary d)
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (System.Collections.DictionaryEntry e in d)
+            {
+                object inner = e.Value;
+                string iv = inner is byte[] ib ? "byte[" + ib.Length + "]" : (inner?.ToString() ?? "null");
+                parts.Add(e.Key + ":" + iv);
+                if (parts.Count >= 8) { parts.Add("…"); break; }
+            }
+            return "dict(" + d.Count + "){" + string.Join(",", parts) + "}";
+        }
+        if (v is System.Collections.IEnumerable en && !(v is string))
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            foreach (var o in en) { parts.Add(o?.ToString() ?? "null"); if (parts.Count >= 8) { parts.Add("…"); break; } }
+            return "[" + string.Join(",", parts) + "]";
+        }
+        return v.ToString();
     }
 }

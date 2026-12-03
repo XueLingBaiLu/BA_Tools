@@ -87,6 +87,13 @@ public static class ProbeDuo
         bool hModeSent = false, h8111 = false, h82ok = false;
         bool hOwnSpawn = false, deathSent = false, h255 = false, g255 = false, h120ok = false, got85 = false, g81self = false, hFreezeBad = false, hScore12 = false;
         bool hT2 = false, h55 = false, h56 = false, h82end = false;
+        // 2026-12-03 新增：① 移动命令(码 10)是否被中继给对端 ② 服务端会不会自发引擎级同步帧（214/221/209）
+        //   实测（短时序 30s 局）：214=44 · 221=2 · 209=0 —— **不是 0**：`SendPosition` 保持默认 true，
+        //   实体出生时设了初始位置 ⇒ SDK 的 InstanceFramer 自己发 214；GalaxyVars 注册后发 221。
+        //   官方真局同三个码是 23,256 / 38,654 / 14,012（38 分钟）—— 差的是**量级**（官方服务端模拟移动，我们只中继），
+        //   不是"有没有"。所以这里只记录读数，不当判据，⛔ 别把它写成"预期 0"。
+        bool hMoveRelay = false, gMoveSent = false;
+        int c214 = 0, c221 = 0, c209 = 0;
         int hostNetId = 0, guestNetId = 0;
         int h202n = 0, g202n = 0;   // 进房者 202#1 条数（必须恰1，>1=重复进房卡死）
         long fight20At = 0;
@@ -208,6 +215,16 @@ public static class ProbeDuo
                     }.Serialize());
                     hOwnSpawn = true;
                     Diag.Info("duo: host sent 81:1 mode + 81:4 zones + own spawn");
+                }
+                if (normal && got15220 && hostNetId > 0 && guestNetId > 0 && !gMoveSent)
+                {
+                    // 移动/攻击命令 = 码 10(UnitCommand)，走 RouteNetEntity（internal=2）。
+                    // 服务端 `UnitEntity.InMessage` 对它只做 SendMessageExcept 中继，**不改 transform**，
+                    // 所以这条命令不会引出 214 —— 正好用来验证"我们不发引擎帧"是结构性的。
+                    gMoveSent = true;
+                    var route = new MessRouteNetEntity { NetId = guestNetId, Data = new byte[] { 0x2A } };
+                    gr.Send(2, 10, route.Serialize());
+                    Diag.Info("duo: guest sent move cmd(10) -> unit " + guestNetId);
                 }
                 // 判死：host 用 entity 15 打 guest 单位（RouteNetEntity 帧：internal=2 + MessRouteNetEntity）
                 if (normal && got15220 && hostNetId > 0 && guestNetId > 0 && !deathSent && Environment.TickCount64 >= fight20At + 1200)
@@ -331,6 +348,14 @@ public static class ProbeDuo
                                     if (route != null && route.NetId == guestNetId && route.Data != null && route.Data.Length >= 1 && route.Data[0] == 1)
                                     { if (isHost) h255 = true; else g255 = true; }
                                 }
+                                else if (ic == 2 && ec == 10)   // 移动命令中继（服务端 UnitEntity.InMessage → SendMessageExcept）
+                                {
+                                    if (isHost) hMoveRelay = true;
+                                }
+                                // 引擎级同步帧计数（214 是裸 [214][len16][frame]，没有 ec 字节；221/209 走 4 字节头）
+                                else if (ic == 214) c214++;
+                                else if (ic == 221) c221++;
+                                else if (ic == 209) c209++;
                                 else if (ic == 0)
                                 {
                                     if (ec == MsgCodes.RoomChangedStatus && pay.Length >= 1)
@@ -434,6 +459,10 @@ public static class ProbeDuo
         Check("timer freeze==0 always (官方44532帧全0, 真机倒计时/占领分根因)", !hFreezeBad);
         Check("conquest score code12 grows after capture (占点分涨, 真机根因)", hScore12);
         }
+        // 移动令中继（码 10）：服务端只 SendMessageExcept，不改 transform ⇒ 对端应收到、服务端不该发 214
+        Check("relay: move cmd(10) forwarded guest->host", hMoveRelay);
+        Diag.Info("  info 引擎级同步帧 host 侧计数：214=" + c214 + " 221=" + c221 + " 209=" + c209
+                  + "（官方 38 分钟局对应 23,256 / 38,654 / 14,012 —— 差在量级，不是有没有；见 ProbeDuo 该行注释）");
         if (ending == "sudden")
         {
             Check("ending: 81:3 relay", h81relay);

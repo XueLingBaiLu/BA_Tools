@@ -8,7 +8,21 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <NoWarn>CS0618;NU1701</NoWarn>
-    <!-- 厂商 SDK 实物（只读引用，不复制进仓） -->
-    <GalaxySdk>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\参考件\GalaxyCore-master\Core'))</GalaxySdk>
+
+    <!-- 厂商 SDK 实物（只读引用，不复制进仓）。
+         ⚠ 2026-12-03 实测：仓被搬进 `BA_Tools\` 之后，`..\参考件\…` 指向了 `BA_Tools\参考件`
+         （不存在），于是 `dotnet build` 直接 1273 个 `CS0246 ProtoMemberAttribute`
+         —— 不是代码坏了，是这条路径断了一层。这里改成**两层探**（先按老布局，再上一层），
+         两种盘面都能编译；都不在就把它当致命错误，别让它退化成一堆找不到类型的噪声。 -->
+    <_RepoParent>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_RepoParent>
+    <_SdkRoot Condition="Exists('$(_RepoParent)\参考件\GalaxyCore-master\Core\Server\netstandard2.1\GalaxyCoreServer.dll')">$(_RepoParent)</_SdkRoot>
+    <_SdkRoot Condition="'$(_SdkRoot)' == '' AND Exists('$(_RepoParent)\..\参考件\GalaxyCore-master\Core\Server\netstandard2.1\GalaxyCoreServer.dll')">$([System.IO.Path]::GetFullPath('$(_RepoParent)\..'))</_SdkRoot>
+    <GalaxySdk Condition="'$(_SdkRoot)' != ''">$(_SdkRoot)\参考件\GalaxyCore-master\Core</GalaxySdk>
+    <GalaxySdk Condition="'$(_SdkRoot)' == ''">$(MSBuildThisFileDirectory)..\参考件\GalaxyCore-master\Core</GalaxySdk>
   </PropertyGroup>
+
+  <!-- 都不在就当致命错误报出来（别退化成一堆 CS0246 噪声）。Target 才能抛 Error。 -->
+  <Target Name="_BaEnsureGalaxySdk" BeforeTargets="ResolveAssemblyReferences" Condition="'$(_SdkRoot)' == ''">
+    <Error Text="找不到厂商 SDK：参考件\GalaxyCore-master\Core\Server\netstandard2.1\GalaxyCoreServer.dll 在候选盘面上都不存在（已探 $(MSBuildThisFileDirectory).. 与其上一层）。要嘛把参考件放回去，要嘛 -p:GalaxySdk=&lt;Core 目录&gt;。" />
+  </Target>
 </Project>

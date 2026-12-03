@@ -82,8 +82,10 @@ public sealed class LobbyModel
         };
     }
 
-    private static readonly Random _rng = new Random();
-    private static Country RandCountry() => _rng.Next(2) == 0 ? Country.Russia : Country.USA;
+    // ⚠ 2026-12-03：原来这里是 `new Random()` 存 static 字段 —— `System.Random` **非线程安全**，
+    //   而建房可能来自不同客户端线程（并发 `Next()` 会把内部状态搅坏，经典症状是此后恒返回 0）。
+    //   .NET 6+ 的 `Random.Shared` 是线程安全的，语义不变。
+    private static Country RandCountry() => Random.Shared.Next(2) == 0 ? Country.Russia : Country.USA;
 
     // 默认国家：取该队 AllowedCountries 首元（非Random），否则 Russia，保证 GetDefaultDeckByCountryId 命中
     private Country DefaultCountry(TeamSide side)

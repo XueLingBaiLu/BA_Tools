@@ -259,7 +259,8 @@ internal static class Program
     {
         lock (_lock)
         {
-            Console.WriteLine(line);
+            // ⚠ 同上（BaServer\Diag.cs 那条）：Console 写失败不许连坐文件日志。
+            try { Console.WriteLine(line); } catch { }
             try { _log?.WriteLine(line); } catch { }
         }
     }
@@ -283,6 +284,7 @@ internal static class Program
                 case "--official-timeout-ms": o.OfficialTimeoutMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--no-official-fallback": o.OfficialFallback = false; break;
                 case "--state-dir": o.StateDir = args[++i]; break;
+                case "--selftest-state-map": return StateMapSelfTest();
             }
         }
         if (string.IsNullOrEmpty(o.StateDir))
@@ -295,7 +297,10 @@ internal static class Program
             o.LogPath = Path.Combine(AppContext.BaseDirectory, "logs", "gate-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Environment.ProcessId + ".log");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(o.LogPath)));
         // FileShare.ReadWrite：多 gate 同目录不互锁（2026-11-30 双 gate 同秒撞名实测崩溃）
-        _log = new StreamWriter(new FileStream(o.LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+        // ⚠ 2026-12-03 实测：`AutoFlush=true` 只冲编码缓冲，FileStream 还有 4KB 缓冲 ⇒
+        //   真机那一局 gate 日志在磁盘上一直是 0 字节（我发了个请求后它才一次跳出 3299 字节）。
+        //   bufferSize:1 = 每次写直通磁盘，排障时必须即时可见。
+        _log = new StreamWriter(new FileStream(o.LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1)) { AutoFlush = true };
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -395,7 +400,7 @@ internal static class Program
             if (body.Length > 0) await ctx.Response.Body.WriteAsync(body);
             Log(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " PROXY " + req.Method + " " + rawPath + " -> " + code + " " + body.Length + "B");
             if (rawPath.IndexOf("/auth/v2/", StringComparison.OrdinalIgnoreCase) >= 0 && code == 200)
-                TryRecordAuth(body, o);
+                await TryRecordAuthAsync(body, o);
             return true;
         }
         catch (Exception ex)
@@ -444,9 +449,73 @@ internal static class Program
         }
     }
 
-    private static void TryRecordAuth(byte[] body, Options o)
+    // ── StateDir 里 token→值 表的读-改-写 ──────────────────────────────
+    // ⛔ 原来两处都是空 catch：`auth-map.json` / `auth-name.json` 读坏（写一半、手改坏）时
+    //    表退化成空 Dictionary，紧接着的 WriteAllText 会**把整份历史 token→id / token→昵称覆盖掉**，
+    //    而日志一个字都不留。这里把"读"抽成函数：解析失败**先把坏文件留档**再以空表重建，并 Log。
+    private static Dictionary<string, int> LoadIntMap(string path, string label)
     {
-        _localAuth = false;   // 官方 auth 200 ⇒ 退出本地兜底模式，账号路由恢复转发
+        var empty = new Dictionary<string, int>();
+        if (!File.Exists(path)) return empty;
+        try { return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path)) ?? empty; }
+        catch (Exception ex) { BackupCorrupt(path, label, ex); return empty; }
+    }
+
+    private static Dictionary<string, string> LoadStrMap(string path, string label)
+    {
+        var empty = new Dictionary<string, string>();
+        if (!File.Exists(path)) return empty;
+        try { return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? empty; }
+        catch (Exception ex) { BackupCorrupt(path, label, ex); return empty; }
+    }
+
+    private static bool BackupCorrupt(string path, string label, Exception ex)
+    {
+        string bak = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+        try { File.Move(path, bak, overwrite: true); Log(label + " 解析失败，坏文件已留档 -> " + bak + " : " + ex.Message); }
+        catch (Exception e2) { Log(label + " 解析失败(" + ex.Message + ")，留档也失败: " + e2.Message); }
+        return true;
+    }
+
+    // 尺子（`--selftest-state-map`）：正控 3 条 + 负控 1 条，全在临时目录里跑，不碰真实 state。
+    private static int StateMapSelfTest()
+    {
+        int fail = 0;
+        void Chk(string name, bool ok) { Console.WriteLine((ok ? "  ok   " : "  FAIL ") + name); if (!ok) fail++; }
+        string dir = Path.Combine(Path.GetTempPath(), "bagate-statemap-" + Environment.ProcessId);
+        Directory.CreateDirectory(dir);
+        string mp = Path.Combine(dir, "auth-map.json");
+
+        // 正控①：正常合并，不丢已有条目
+        File.WriteAllText(mp, "{\"tok-a\":111}");
+        var m = LoadIntMap(mp, "auth-map.json");
+        m["tok-b"] = 222;
+        File.WriteAllText(mp, System.Text.Json.JsonSerializer.Serialize(m));
+        var back = LoadIntMap(mp, "auth-map.json");
+        Chk("正控1 正常合并保留旧条目", back.Count == 2 && back["tok-a"] == 111 && back["tok-b"] == 222);
+
+        // 负控：文件读坏时必须**留档**且不许把坏内容当空表静默覆盖
+        File.WriteAllText(mp, "{ 这不是 json");
+        var bad = LoadIntMap(mp, "auth-map.json");
+        string[] baks = Directory.GetFiles(dir, "auth-map.json.corrupt-*");
+        Chk("负控 读坏时留档 .corrupt-* 且返回空表", bad.Count == 0 && baks.Length == 1);
+        Chk("负控 坏文件原样留在留档里", baks.Length == 1 && File.ReadAllText(baks[0]).Contains("这不是 json"));
+
+        // 正控②：留档后重建可继续用
+        bad["tok-c"] = 333;
+        File.WriteAllText(mp, System.Text.Json.JsonSerializer.Serialize(bad));
+        Chk("正控2 留档后重建可用", LoadIntMap(mp, "auth-map.json").TryGetValue("tok-c", out int v) && v == 333);
+
+        try { Directory.Delete(dir, true); } catch { }
+        Console.WriteLine(fail == 0 ? "  [state-map] PASS" : "  [state-map] FAIL=" + fail);
+        return fail == 0 ? 0 : 1;
+    }
+
+    // 复用同一个 HttpClient：每次 new 一个会耗尽 TIME_WAIT 端口（原本是方法内 new + 同步等）。
+    private static readonly System.Net.Http.HttpClient _pushClient = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+
+    private static async Task TryRecordAuthAsync(byte[] body, Options o)
+    {        _localAuth = false;   // 官方 auth 200 ⇒ 退出本地兜底模式，账号路由恢复转发
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(body);
@@ -458,9 +527,7 @@ internal static class Program
                 if (string.IsNullOrEmpty(token) || pid <= 0) return;
                 Directory.CreateDirectory(o.StateDir);
                 string path = Path.Combine(o.StateDir, "auth-map.json");
-                var map = new Dictionary<string, int>();
-                if (File.Exists(path))
-                    try { map = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path)) ?? map; } catch { }
+                var map = LoadIntMap(path, "auth-map.json");
                 map[token] = pid;
                 File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(map));
                 // 官方昵称（cl.name）→ auth-name.json，供聊天/面板显示真实名字（21:5x 用户点名 player<id>）
@@ -470,8 +537,7 @@ internal static class Program
                 if (!string.IsNullOrEmpty(name))
                 {
                     string npath = Path.Combine(o.StateDir, "auth-name.json");
-                    var nmap = new Dictionary<string, string>();
-                    if (File.Exists(npath)) try { nmap = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(npath)) ?? nmap; } catch { }
+                    var nmap = LoadStrMap(npath, "auth-name.json");
                     nmap[token] = name;
                     File.WriteAllText(npath, System.Text.Json.JsonSerializer.Serialize(nmap));
                 }
@@ -479,9 +545,8 @@ internal static class Program
                 // 跨机：推送给服务器 lobby 的 HttpStatus，使服务器 BaServer 也能查到该 token 的官方 Id/昵称
                 try
                 {
-                    using var push = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(3) };
                     var content = new System.Net.Http.StringContent("{\"token\":\"" + token.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\",\"id\":" + pid + ",\"name\":\"" + (name ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}", Encoding.UTF8, "application/json");
-                    push.PostAsync("http://" + o.LobbyHost + ":" + o.StatusPort + "/auth-map", content).GetAwaiter().GetResult();
+                    await _pushClient.PostAsync("http://" + o.LobbyHost + ":" + o.StatusPort + "/auth-map", content);
                 }
                 catch (Exception ex) { Log("auth-map push: " + ex.Message); }
             }

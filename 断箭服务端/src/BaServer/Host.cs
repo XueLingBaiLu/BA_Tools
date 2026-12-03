@@ -76,7 +76,9 @@ public sealed class Host : IIncomingMessage
             var map = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
             return map != null && map.TryGetValue(token, out var v) ? v : null;
         }
-        catch { return null; }
+        // ⚠ 2026-12-03：原来这里是空 catch —— 文件在但**读坏/写一半**时和"文件不存在"一样静默回退，
+        //   症状是账号显示回退、事后从日志里完全看不出。文件不存在仍静默，**解析失败必须留痕**。
+        catch (Exception ex) { Diag.Warn("auth-name.json 读取失败（回退无名）: " + ex.Message); return null; }
     }
 
     // hybrid：读 gate 写的 token→官方Id 表（auth-map.json）。无/坏→null（回退 FNV）。
@@ -90,7 +92,8 @@ public sealed class Host : IIncomingMessage
             var map = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText(path));
             return map != null && map.TryGetValue(token, out int v) ? v : (int?)null;
         }
-        catch { return null; }
+        // ⚠ 同上：解析失败必须留痕，否则"官方 id 读不到 → 回退 FNV"这条会无声发生。
+        catch (Exception ex) { Diag.Warn("auth-map.json 读取失败（回退 FNV）：" + ex.Message); return null; }
     }
 
     public static string StateDir()
@@ -538,13 +541,40 @@ public sealed class Host : IIncomingMessage
         };
         var confirm = new MessEnterInstanceConfirm { InstanceInfo = info };
         byte[] data = confirm.Serialize();
-        // 框架 SendInternalMessageToAll 为 internal，反射调用（202 需走 internal 通道）
-        var m = typeof(Instance).GetMethod("SendInternalMessageToAll",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
-            null, new[] { typeof(byte), typeof(byte), typeof(byte[]), typeof(GalaxyDeliveryType), typeof(bool), typeof(int), typeof(bool) }, null);
-        if (m != null) m.Invoke(_instance, new object[] { (byte)202, (byte)0, data, GalaxyDeliveryType.reliableOrdered, false, 20, false });
-        else Diag.Warn("refresh202: SendInternalMessageToAll not found");
+        if (!TryResolve202Api(out var mi, out string why))
+        {
+            Diag.Err("refresh202: " + why + " ⇒ 成员变化后 202 不会重建（客户端玩家表会不同步）");
+            return;
+        }
+        try { mi.Invoke(_instance, new object[] { (byte)202, (byte)0, data, GalaxyDeliveryType.reliableOrdered, false, 20, false }); }
+        catch (Exception ex) { Diag.Err("refresh202: 反射调用失败: " + ex.Message); return; }
         Diag.Info("room: refresh 202 to " + _roster.Count + " client(s)");
+    }
+
+    // 202（enterInInstance confirm）只能走 internal 通道，而 SDK 里这条通道**没有 public 入口**：
+    //   · `BaseClient` 只有 public `SendMessage`（会包成 `MessRouteNetEntity` ⇒ 走 internal=2，不是 202）；
+    //   · `BaseClient.Transport` 是 **internal**（`galaxycore_src:260`），`IClientTransport.SendInternalMessage`
+    //     也拿不到；`Instance.SendInternalMessageToAll` 同样 internal（`:2548`）。
+    // ⇒ 只能反射。⚠ 但反射的失败模式很坏：原来拿不到方法只打一条 `Diag.Warn` 就**静默不发**，
+    //   SDK 一改签名，"成员变化→重建 202"这条链会无声失效。这里改成：**缓存解析结果 + 失败打 Err**，
+    //   并给 `SelfTest` 一条闸（`SDK 内部 202 通道可解析`），让它红在明面上。
+    private static System.Reflection.MethodInfo _miSend202;
+    private static bool _miSend202Resolved;
+
+    public static bool TryResolve202Api(out System.Reflection.MethodInfo mi, out string why)
+    {
+        if (!_miSend202Resolved)
+        {
+            _miSend202 = typeof(Instance).GetMethod("SendInternalMessageToAll",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+                null,
+                new[] { typeof(byte), typeof(byte), typeof(byte[]), typeof(GalaxyDeliveryType), typeof(bool), typeof(int), typeof(bool) },
+                null);
+            _miSend202Resolved = true;
+        }
+        mi = _miSend202;
+        why = mi == null ? "Instance.SendInternalMessageToAll(byte,byte,byte[],GalaxyDeliveryType,bool,int,bool) 在 SDK 里找不到" : "";
+        return mi != null;
     }
 
     // 控制器私有状态的只读桥（首份 202 用）

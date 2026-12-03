@@ -52,16 +52,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _doc_root(name: str) -> Path:
     """语料根解析：**2026-11-24 用户要求把 `docs/` 与 `kb/` 搬出仓**（仓里只留代码），
-    搬到了 `<工作区>/_非代码/<仓名>/<name>`。这里按 env → 仓内 → 搬家位置 依次找，
-    ⛔ 不再写死仓内路径（写死会让搬完之后检索静默 0 命中）。"""
+    搬到了 `<工作区>/_非代码/<仓名>/<name>`。这里按 env → 仓内 → 各层搬家位置 依次找，
+    ⛔ 不再写死仓内路径（写死会让搬完之后检索静默 0 命中）。
+    2026-12-03 实测补一层：仓被搬进 `BA_Tools\\` 之后，`REPO_ROOT.parent` 是 `BA_Tools\\`，
+    搬家位置其实在**再上一层**（`<工作区>/_非代码/<仓名>/<name>`）—— 漏了这层就只剩
+    `_work/` 证据语料，kb/docs 全不进语料、强命中永远 0。"""
     env = os.environ.get("BA_DOCS_ROOT")
     if env:
         return Path(env) / name
     local = REPO_ROOT / name
     if local.is_dir():
         return local
-    moved = REPO_ROOT.parent / "_非代码" / REPO_ROOT.name / name
-    return moved if moved.is_dir() else local
+    for up in (REPO_ROOT.parent, REPO_ROOT.parent.parent):
+        moved = up / "_非代码" / REPO_ROOT.name / name
+        if moved.is_dir():
+            return moved
+    return local
 
 
 KB = _doc_root("kb")

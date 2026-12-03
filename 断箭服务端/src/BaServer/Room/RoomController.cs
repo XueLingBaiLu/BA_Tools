@@ -47,7 +47,7 @@ public sealed class RoomController
     // 计时器（帧线程 Tick 驱动；Lidgren 非线程安全）
     private sealed class Cd
     {
-        public byte Id; public int Deadline; public int NextAt; public bool Started; public bool FreezeFirst; public bool FirstSent;
+        public byte Id; public long Deadline; public long NextAt; public bool Started; public bool FreezeFirst; public bool FirstSent;
     }
     private readonly Cd _prepare = new() { Id = 10 };
     private readonly Cd _deploy = new() { Id = 20 };
@@ -56,8 +56,8 @@ public sealed class RoomController
     private readonly Cd _obj33 = new() { Id = 33 };
     private readonly Cd _sudden = new() { Id = 2 };
     private TeamSide? _suddenWinner;   // ★ 突然死亡胜者＝统治队（⛔ vp 查表，早期 vp=0/0 会误判 Neutral→敌我都史诗大捷）
-    private int _hbNextAt;
-    private int _roster120NextAt;
+    private long _hbNextAt;
+    private long _roster120NextAt;
     private int _matchFrameCount;
 
     // ── M2 WarGoals 裁决（规格-WarGoals裁决.md）──
@@ -83,6 +83,24 @@ public sealed class RoomController
 
     private static int EnvMs(string name, int def)
         => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) && v > 0 ? v : def;
+
+    // ── 真机 A/B 开关（默认全关 = 现在的行为一个字节都不改）────────────────────
+    // 背景（实测，官方回放包 127,078 帧 + 38 个 checkpoint 全查）：70 / 122 / 154 这三条
+    // **官方一条都不发**，是我们自己加的补丁。要不要留，只有真机能判 —— 所以给三个开关：
+    //   BA_NO_RELAY_70=1   不再把客户端卡组(70)中继给旁人
+    //   BA_NO_RELAY_122=1  不再把客户端经济(122:4)中继给旁人（仍照常记账）
+    //   BA_NO_154=1        不再广播 154（ReadyToPlay；2026-11-27 清头像 Loading 的修法）
+    // 测法：每个开关单开一局，看对应 UI（对方国家/卡组 · 点数收入 · 头像 Loading）还正不正常。
+    private static readonly bool NoRelay70 = Environment.GetEnvironmentVariable("BA_NO_RELAY_70") == "1";
+    private static readonly bool NoRelay122 = Environment.GetEnvironmentVariable("BA_NO_RELAY_122") == "1";
+    private static readonly bool NoBroadcast154 = Environment.GetEnvironmentVariable("BA_NO_154") == "1";
+
+    // ── 85 BuildingSync 的发送频率（2026-12-03 真机 A/B 已定案）────────────────────
+    // 基线（每兵发一次）：客户端同一秒吐 **44 条** `Reconnect sync. Something goes wrong with building. Id: …`。
+    // 改后（只在进 InProcess 发一次）：**1 条**（就是那一次 85 引出来的），出兵/占点/结算全部正常。
+    // 官方回放包主流量 85 = 0 条（只在 checkpoint 批次里），也不支持"每兵开闸"。
+    //   ⇒ 默认 = **一次**；要回退老行为设 `BA_85_EVERY_SPAWN=1`。
+    private static readonly bool Once85 = Environment.GetEnvironmentVariable("BA_85_EVERY_SPAWN") != "1";
 
     public RoomController(Host host) { _host = host; }
     public PhaseMachine Phase => _phase;
@@ -235,7 +253,8 @@ public sealed class RoomController
                 catch (Exception ex) { Diag.Warn("70 decode: " + ex.Message); }
                 // ★ 不回给发送者：1.3.0 客户端把回给它的 70 当成卡组变更，空 70 会把本地 deck 置 null
                 //   （20:52 真机 `Deck set to: null` + OnClientChangeDeck NRE）。空载荷也不转给其他人。
-                if (origLen > 0) Relay(code, data, client.Id);
+                if (origLen > 0 && !NoRelay70) Relay(code, data, client.Id);
+                else if (origLen > 0) Diag.Info("70 relay skipped (BA_NO_RELAY_70=1) client=" + client.Id);
                 break;
             }
 
@@ -310,7 +329,8 @@ public sealed class RoomController
                         var eco = ScenarioCodec.ParseEconomy(w.Value.payload);
                         if (eco != null) World.RecordEconomy(client.Id, eco.Value.points, eco.Value.income);
                     }
-                    Relay(code, data, client.Id);
+                    if (NoRelay122) Diag.Info("122 relay skipped (BA_NO_RELAY_122=1) client=" + client.Id);
+                    else Relay(code, data, client.Id);
                     break;
                 }
 
@@ -411,6 +431,7 @@ public sealed class RoomController
 
     private void Broadcast154(int clientId)
     {
+        if (NoBroadcast154) { Diag.Info("154 broadcast skipped (BA_NO_154=1) client=" + clientId); return; }
         byte[] b = BitConverter.GetBytes(clientId);   // BitGalaxy ReadInt（LE）
         _inst?.SendMessageToAll(MsgCodes.RoomClientReadyToPlay, b, GalaxyDeliveryType.reliableOrdered);
         Diag.Tx("-> 154 ready client=" + clientId);
@@ -548,9 +569,18 @@ public sealed class RoomController
 
     private void AcceptSpawn(byte[] data, BaseClient client)
     {
+        // ⛔ 对局结束（End）之后不许再出兵。
+        //   实测（2026-12-03 真机 14:25）：14:25:33 投降 → 82 EndFight 已发 → 14:25:41/42 客户端仍发 80，
+        //   服务端照收并回 210（netId=54/55），客户端那边战场容器已 Dispose ⇒
+        //   `Error: Spawn unit remote: System.ObjectDisposedException`（3 条）。这不是客户端问题，是我们没设闸。
+        if (_phase.AtLeast(RoomStatus.End))
+        {
+            Diag.Warn("80 spawn rejected: match already ended (phase=" + _phase.Phase + ") from=" + client?.Id);
+            return;
+        }
         try
         {
-            SendBuildingSync();   // ★ 先开闸再发 210（同 reliable 通道顺序保证）
+            if (!Once85) SendBuildingSync();   // ⛔ 默认不再每兵发（见 Once85 注释）；BA_85_EVERY_SPAWN=1 时回到老行为
             if (data == null || data.Length == 0) { Diag.Warn("80: empty"); return; }
             // ★ code 80 恒为 UnitInitData（运直/运输机/运输车/步战车都是 "Unit"）。
             //   补给点（Supply）走框架内部码 210，由 OnNetEntityInstantiate 钩子接（CreateSupplyEntity），⛔ 不走 code 80。
@@ -606,7 +636,8 @@ public sealed class RoomController
                     Diag.Tx("-> 87 WrongSpawn reqId=" + uid.ClientRequestId);
                 }
             }
-            catch { }
+            // ⚠ 原来空 catch：WrongSpawn 发不出去 = 客户端永远不知道自己出兵失败（无错报、无日志）。
+            catch (Exception wsex) { Diag.Warn("87 WrongSpawn 回复失败: " + wsex.Message); }
         }
     }
 
@@ -710,7 +741,7 @@ public sealed class RoomController
     // ── 计时器 ──
     private void StartCd(Cd cd, int ms)
     {
-        cd.Deadline = Environment.TickCount + ms;
+        cd.Deadline = Environment.TickCount64 + ms;
         cd.NextAt = 0;
         cd.Started = true;
         cd.FirstSent = false;
@@ -744,7 +775,7 @@ public sealed class RoomController
     private void TickCd(Cd cd, Action onExpire)
     {
         if (!cd.Started || _inst == null) return;
-        int now = Environment.TickCount;
+        long now = Environment.TickCount64;
         if (now < cd.NextAt) return;
         cd.NextAt = now + 100;
         float left = (cd.Deadline - now) / 1000f;
@@ -769,7 +800,7 @@ public sealed class RoomController
         // WarGoals 相位推进必须在时钟到点结算**之前**（末相位 vp 要进 82）
         if (_match.Started && _wg != null && _thresholds != null)
         {
-            float left = (_match.Deadline - Environment.TickCount) / 1000f;
+            float left = (_match.Deadline - Environment.TickCount64) / 1000f;
             while (_phaseIdx < _wg.N && _phaseIdx < _thresholds.Length && left <= _thresholds[_phaseIdx])
                 EndPhase();
         }
@@ -786,6 +817,7 @@ public sealed class RoomController
         {
             Advance(RoomStatus.InProcess, "deploy elapsed");
             StartCd(_match, MatchMs());
+            if (Once85) SendBuildingSync();   // 见 Once85 注释：只在进对局时开一次闸
         });
         TickCd(_match, () => EndMatch("match clock 0", EndMatchReason.EndTime));
         TickCd(_obj31, null);
@@ -793,7 +825,7 @@ public sealed class RoomController
         TickCd(_sudden, () => EndMatch("sudden death", EndMatchReason.SuddenDeath));
         if (_phase.AtLeast(RoomStatus.InProcess))
         {
-            int now = Environment.TickCount;
+            long now = Environment.TickCount64;
             if (now >= _hbNextAt)
             {
                 _hbNextAt = now + 1000;
@@ -810,9 +842,9 @@ public sealed class RoomController
             }
         }
         // 120 Tab 六列整包快照（~6s；空值会清零客户端列 ⇒ 必须整包，规格 §5.3/②）
-        if (_phase.AtLeast(RoomStatus.AllClientsConnected) && Environment.TickCount >= _roster120NextAt)
+        if (_phase.AtLeast(RoomStatus.AllClientsConnected) && Environment.TickCount64 >= _roster120NextAt)
         {
-            _roster120NextAt = Environment.TickCount + 6000;
+            _roster120NextAt = Environment.TickCount64 + 6000;
             SendRoster120();
         }
     }
@@ -851,8 +883,8 @@ public sealed class RoomController
         if (reason == EndMatchReason.SuddenDeath) { level = VictoryLevelType.TotalVictory; winner = _suddenWinner ?? winner; }   // ★ winner=统治队（⛔ vp 查表早期 0/0 误判 Neutral→敌我都史诗大捷）；官方 f3=70 f4=1
         if (reason == EndMatchReason.Surrender) { level = VictoryLevelType.TotalVictory; winner = forcedWinner ?? winner; }   // ② f3=70 f4=3
         if (forcedWinner.HasValue) winner = forcedWinner.Value;
-        int leftMs = Math.Max(0, _match.Deadline - Environment.TickCount);
-        int playSec = (MatchMs() - leftMs) / 1000;
+        long leftMs = Math.Max(0L, _match.Deadline - Environment.TickCount64);
+        int playSec = (int)((MatchMs() - leftMs) / 1000);
         var data = new Dictionary<int, ClientStatistic>();
         foreach (var id in StatRowIds())   // ★ 含 AI 行
         {
