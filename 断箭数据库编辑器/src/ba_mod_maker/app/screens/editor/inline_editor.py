@@ -368,7 +368,8 @@ class InlineEditor(QFrame):
             #    用户 2026-10-03（指着右栏「装甲名」那一格）：「**我不要这个垃圾放大镜检索，
             #    我要输入就能在下面出来一列来给我检索**」。
             #    做法 = 资源键那一支原样搬过来（可编辑下拉 + 服务端筛）：候选同样是"这一列
-            #    在这张表里**用过的值**"（`resource_key_candidates`）；框里写什么就提交什么，
+            #    在这张表里**用过的值**"（`resource_key_candidates`；名字列不在
+            #    `families.ART_KEY_BATCHES` 里，所以它只取自己这一列）；框里写什么就提交什么，
             #    打一个从没出现过的名字照旧算数（换名字是正当需求，别把人的手绑死在下拉上）。
             #    ⚠️ 判据用**列名**不用 control：`Armors.ArmorValue`（装甲值）也是 control=text，
             #    但它不是名字列（实测 core/edit/dictionary.field_info）。
@@ -501,7 +502,7 @@ class InlineEditor(QFrame):
         return combo
 
     def _build_resource_key(self) -> QWidget:
-        """资源键那一列：**可编辑下拉 + 打字即筛**（候选 = 这一列在这张表里用过的值）。
+        """资源键那一列：**可编辑下拉 + 打字即筛**（候选 = 这一批素材用过的键）。
 
         ❗ 打字 / 粘贴一个候选里没有的键**照旧算数**（`editingFinished` 那条路）——
         换一张从没被用过的图是正当需求，别把人的手绑死在下拉上；这一条与改动前
@@ -510,7 +511,7 @@ class InlineEditor(QFrame):
         combo = QComboBox()
         combo.setEditable(True)
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        combo.setToolTip(f"{self._cell.cn}：打字筛这一列用过的名字（也可以直接粘一个游戏里的键）")
+        combo.setToolTip(f"{self._cell.cn}：打字筛用过的名字（也可以直接粘一个游戏里的键）")
         self._input = combo  # ❗ 先挂上：_reload_art_items 要用它
         self._art_query = None
         self._reload_art_items("")
@@ -555,7 +556,7 @@ class InlineEditor(QFrame):
         combo.editTextChanged.connect(self._on_art_text_changed)
         combo.currentIndexChanged.connect(lambda _i: self._commit())
         if combo.lineEdit() is not None:
-            combo.lineEdit().setPlaceholderText("🔎 打字筛这一列用过的名字…")
+            combo.lineEdit().setPlaceholderText("🔎 打字筛用过的名字…")
             combo.lineEdit().editingFinished.connect(self._commit)
         combo.setFocus()
         return combo
@@ -604,7 +605,7 @@ class InlineEditor(QFrame):
         self._commit()
 
     def _on_art_text_changed(self, text: str) -> None:
-        """打字 -> 重筛候选（同一个词不重复筛；这是单表一列的子串比较，毫秒级）。"""
+        """打字 -> 重筛候选（同一个词不重复筛；这是同一批素材那几列的子串比较，毫秒级）。"""
         if self._instance is None or text == self._art_query:
             return
         self._reload_art_items(text)
@@ -955,7 +956,7 @@ class InlineEditor(QFrame):
             self._cell.ref.column,
             # ❗ 这里要**全量**（不截断）：截断了「正好是某一项」就查不到、
             #    那条搜索词守卫也会漏 —— 两者都靠这份完整名单。
-            limit=len(self._instance.table(self._cell.ref.table).rows) + 1,
+            limit=None,
         )
         folded = {match_text(key): key for key in keys}
         want = match_text(typed)

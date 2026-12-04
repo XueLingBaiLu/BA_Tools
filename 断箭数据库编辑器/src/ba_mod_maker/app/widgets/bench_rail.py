@@ -38,6 +38,7 @@ from ba_mod_maker.app.widgets.bench_kit import (
     restyle,
 )
 from ba_mod_maker.app.widgets.detach import close_editor_popups, detach
+from ba_mod_maker.core.assets.families import family_of_column
 from ba_mod_maker.core.assets.localization import load_localization
 
 #: ❗ 这里**不再截断**：用户 2026-10-01 原话「你能不能显示全了啊，武器的词条有这么多，
@@ -52,6 +53,14 @@ MODE_DETAIL = "detail"
 #: 一眼就能看出是什么武器」）。宽**钉住**：图标长宽比不同时标题会左右抖。
 GROUP_ICON_HEIGHT = 18
 GROUP_ICON_WIDTH = 24
+
+#: 行内**图标键那一行**（例：`选项图标键` / `缩略图覆盖` / `武器图标键`）值左边的图标位高度。
+#:
+#: 用户 2026-12-04（编成台右栏截图，指着「选项图标键 INF_RPG7R」那一行）：
+#: 「可是这里本应该显示图标的」。那一格存的就是一张图的名字，只写字等于要人背键名。
+#: 高 16 = 比标题那一格（18）略小，与这一栏的行高同档；**宽不钉**（按图的长宽比走，
+#: 弹药那种 174×36 的长条也不会被压扁）。
+ROW_ICON_HEIGHT = 16
 
 
 class _ElidedValueButton(QPushButton):
@@ -87,6 +96,24 @@ class _ElidedValueButton(QPushButton):
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, room)
         super().setText(shown)
         self.setToolTip(self._full if shown != self._full else "")
+
+
+def _icon_key_of(source) -> str:
+    """这一行当**图标键**用的那串字。
+
+    ❗ 先用 `raw`（原值）而不是渲染出来的文本：`_line_text` 会把本地化键翻成人话
+    （那是它的职责），而图标键**必须一字不差**才是那张图。
+    「详情」那一面的 source 是 `DetailLine`（没有 `raw`），它的 `value` 在图标列上
+    就是那一格的原文 —— 本地化翻的是 `UIName / HUDName / UIDescription` 那三列
+    （`bench_detail.LOCALIZED_COLUMNS`），一个图标列都不在里面。
+    """
+    for name in ("raw", "value"):
+        candidate = getattr(source, name, None)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+        if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate > 0:
+            return str(candidate)
+    return ""
 
 
 def _line_ref_id(source) -> int:
@@ -400,6 +427,10 @@ class BenchRail(QFrame):
         #: 已有用例按三元组解包（tests/test_bench_detail.py::test_all_rows_are_editable 之类），
         #: 为了一个显示细节去改公共读数的形状不划算。
         self._id_labels: list[QLabel] = []
+        #: 图标键那一行**值左边**的图标位（与 `_value_labels` 按下标对齐；
+        #: None = 这一行不是图标列）。
+        #: 它自己接 `store.loaded`（`IconLabel.set_source` 里接的），所以这里只负责喂族与键。
+        self._row_icons: list[tuple[IconLabel, str] | None] = []
         #: 中文名那一格与它的完整文本（宽度要按最长那个统一算，见 _finish_key_column）。
         self._key_labels: list[QLabel] = []
         self._key_texts: list[tuple[str, str]] = []
@@ -716,6 +747,11 @@ class BenchRail(QFrame):
                 loaded.connect(self._sync_group_icons)
                 self._store_hooked = True
         self._sync_group_icons()
+        # 行内图标位（图标键那几行）也换成这份 store：`IconLabel` 自己接 loaded，这里只喂一次。
+        for entry in self._row_icons:
+            if entry is not None:
+                icon, family = entry
+                icon.set_source(store, family, icon.key)
 
     def _sync_group_icons(self) -> None:
         """把现在画着的每一组的图标位重画一次（**就地**，一个控件都不重建）。"""
@@ -927,6 +963,7 @@ class BenchRail(QFrame):
                 detach(widget)
         self._value_labels.clear()
         self._id_labels.clear()
+        self._row_icons.clear()
         self._value_sources.clear()
         self._key_labels.clear()
         self._key_texts.clear()
@@ -1005,6 +1042,13 @@ class BenchRail(QFrame):
                 lambda _=False, t=link: self.link_activated.emit(str(t[0]), int(t[1]))
             )
         line.addWidget(key_label, 0, Qt.AlignTop)
+        # 图标键那一行（`选项图标键` / `缩略图覆盖` / `武器图标键`…）：值左边画**那张图**。
+        # 用户 2026-12-04：「可是这里本应该显示图标的」—— 这一格存的就是一张图的名字。
+        # 取图与标题那一格同一套（`IconLabel` -> `prepare_icon`：族翻转 + DPR；
+        # 族由 `families.family_of_column` 判，键就是这一格的值）。键为空 = 不留图标位。
+        row_icon = self._row_icon_for(source, ref)
+        if row_icon is not None:
+            line.addWidget(row_icon[0], 0, Qt.AlignVCenter)
         line.addWidget(value_widget, 1)
         if link_button is not None:
             line.addWidget(link_button, 0, Qt.AlignTop)
@@ -1015,7 +1059,47 @@ class BenchRail(QFrame):
             self._current_group.add_row(holder)
         self._value_labels.append((key, key_label, value_widget))
         self._id_labels.append(id_label)
+        self._row_icons.append(row_icon)
         self._value_sources.append(source)
+
+    def _row_icon_for(self, source, ref) -> tuple[IconLabel, str] | None:
+        """这一行的值是不是**一个图标键**：是就给 (图标位, 族名)，否则 None。
+
+        判据两跳（不在这儿新加知识）：`source` 得是**真列**（有 `ref` 的那个 FieldCell；
+        详情视图里那几行算出来的没有列），列 -> 族交给 `families.family_of_column`。
+        值空着就**不留图标位**（没图可画的地方留个空框更难看）。
+        """
+        cell_ref = getattr(source, "ref", None) or ref
+        table = str(getattr(cell_ref, "table", "") or "")
+        column = str(getattr(cell_ref, "column", "") or "")
+        if not table or not column:
+            return None
+        family = family_of_column(table, column)
+        if family is None:
+            return None
+        key = _icon_key_of(source)
+        if not key:
+            return None
+        icon = IconLabel(ROW_ICON_HEIGHT)
+        icon.setToolTip(key)
+        icon.set_source(self._icons, family, key)
+        return (icon, family)
+
+    def _refresh_row_icons(self, sources: Sequence) -> None:
+        """值变了之后把图标位也换成新的键（控件不动，只换图）。
+
+        ❗ 与 `_update_values` 同一条教训：换了主武器 / 改了图标键而图标还画着旧的那张，
+        用户会以为"改了没生效"。
+        """
+        if len(sources) != len(self._row_icons):
+            return
+        for source, entry in zip(sources, self._row_icons, strict=True):
+            if entry is None:
+                continue
+            icon, family = entry
+            key = _icon_key_of(source)
+            icon.setToolTip(key)
+            icon.set_source(self._icons, family, key)
 
     def _update_values(self, sources: Sequence) -> bool:
         """把每行的**文字**换成最新的一份（控件不动）。对不上就返回 False → 调用方重画。
@@ -1044,6 +1128,8 @@ class BenchRail(QFrame):
         #    只刷值不刷 Id 的话，行上写着新枪、右边还挂着旧 Id（"控件保住了、值还是旧的"同一个坑）。
         for source, id_label in zip(sources, self._id_labels, strict=True):
             id_label.setText(_id_text(_line_ref_id(source)))
+        # 图标位也跟着新数据走（换了主武器 / 改了图标键 —— 图还画着旧的那张就是"没生效"）。
+        self._refresh_row_icons(sources)
         self._value_sources = list(sources)
         return True
 

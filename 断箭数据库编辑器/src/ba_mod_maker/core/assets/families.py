@@ -186,6 +186,52 @@ def row_icon_source(table: str) -> tuple[str, str] | None:
     return ROW_ICON_SOURCES.get(table)
 
 
+#: 美术键的「**同一批素材**」分组：这些列**互为候选**（编辑时打一个键，同组的都在列表里）。
+#:
+#: 用户原话（2026-12-04，指着编成台「选项图标」那一格打的 `INF_RPG7R`）：
+#: 「这里我用的是一种武器的图标，候选栏里面没有，但是游戏是认这个图标的。
+#: 我希望所有图标都能被候选上，因为本质上它们都是图标而已」。
+#:
+#: 判据是**量出来的**（`_work/probe_art_batches.py` / `probe_icon_universe.py`，读 catalog 的
+#: 资产路径 + 两列在数据里真的共用过哪些键；实测实例 54821，测试库 52085 同形）：
+#:
+#: - `weapon_icons` = `Weapons.HUDIcon` · `Options.OptionPicture`
+#:   素材目录 `Images/Weapons/Icons`(+ DLC3) 与 `Images/Modifications`(Icons/DLC2/DLC3)，
+#:   两列共用 **276** 个键；
+#: - `unit_labels` = `Units.ThumbnailFileName` · `Options.ThumbnailOverride`
+#:   素材目录 `Images/Labels/Icons`(+ DLC3)，共用 **87** 个键；
+#: - `unit_portraits` = `Units.PortraitFileName` · `Options.PortraitOverride`
+#:   素材目录 `Images/UnitPortraits/<国>/<单位>`，Override 那 **23** 条**全在**单位立绘里。
+#:
+#: 证据链：`INF_RPG7R` 在 `Weapons.HUDIcon` 里、catalog 把它解到
+#: `Assets/Resources_moved/Images/Weapons/Icons/INF_RPG7R.png`（= `OptionPicture` 那 274 个键的
+#: 同一个目录）—— 两条都是强判据，用户实机也确认游戏认它。
+#:
+#: ⛔ **不按 bundle 分组**（虽然 bundle 更"硬"）：`nations&specs` 那个包里同时住着
+#:    国旗 / 专精图标 / 专精插画，而三者的素材目录不同（Flags / Specs / Specs/illustrations）、
+#:    两两共用的键是 **0** —— 按包分组会把「国旗键」当专精图标的候选（那是猜）。
+#: ⛔ 只登记**量过**的组。`Ammunitions.HUDIcon`（弹药图标 127）/ `Countries.FlagFileName`（国旗 2）/
+#:    `Specializations.Icon` / `.Illustration`（专精 12/12）各自只有一列，没有并进来的依据；
+#:    模型文件名 / 音效预设 / 特效预设 / 本地化键那些更不是「图标」，一律不并。
+ART_KEY_BATCHES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    ("weapon_icons", (("Weapons", "HUDIcon"), ("Options", "OptionPicture"))),
+    ("unit_labels", (("Units", "ThumbnailFileName"), ("Options", "ThumbnailOverride"))),
+    ("unit_portraits", (("Units", "PortraitFileName"), ("Options", "PortraitOverride"))),
+)
+
+
+def art_key_siblings(table: str, column: str) -> tuple[tuple[str, str], ...]:
+    """这一列存的是美术键时，**同一批素材**里还有哪些列 —— 第一项永远是它自己。
+
+    没登记的资源键列（模型文件名 / 音效预设 / 特效预设 / 本地化键…）只回它自己：
+    它们不是「图标」，两列之间没有互为候选的道理。
+    """
+    for _name, columns in ART_KEY_BATCHES:
+        if (table, column) in columns:
+            return ((table, column), *(item for item in columns if item != (table, column)))
+    return ((table, column),)
+
+
 #: 「键不在列里、要**按这一行的枚举值**去常量表查」的族：表 -> (族名, 枚举列, 值->键, 兜底键)。
 #: 现在只有改装槽一条（`Type` 是 ModificationType，图只有装甲 / 通用两张）。
 #: 与 ROW_ICON_SOURCES 的区别：那一条是"整列就是一个键"，这一条是"列是枚举、键要查表"。
@@ -331,6 +377,37 @@ def family(name: str) -> IconFamily | None:
 
 def family_names() -> tuple[str, ...]:
     return tuple(entry.name for entry in FAMILIES)
+
+
+#: `FAMILIES[].column` -> 族名（"表.列" -> 族）。**由 FAMILIES 派生**，别另抄一份。
+_COLUMN_FAMILY: Mapping[str, str] = {entry.column: entry.name for entry in FAMILIES if entry.column}
+
+
+def family_of_column(table: str, column: str) -> str | None:
+    """这一列的值**该按哪一族取图**；不是图标列就 None。
+
+    两跳（判据都在上面那两张表里，这里不新加知识）：
+
+    1. `FAMILIES[].column` 直接登记了它 —— `Units.ThumbnailFileName` / `Units.PortraitFileName` /
+       `Weapons.HUDIcon` / `Ammunitions.HUDIcon` / `Options.OptionPicture` /
+       `Countries.FlagFileName` / `Specializations.Icon` / `.Illustration`；
+    2. 没直接登记、但属于 `ART_KEY_BATCHES` 里某一组（例：`Options.ThumbnailOverride` 与
+       `Options.PortraitOverride` 是"某一个单位的缩略图 / 立绘"那一批）→ 借同组**已登记**
+       那一列（`Units.ThumbnailFileName` / `Units.PortraitFileName`）的族。
+
+    用途：右栏 / 编辑框要把一个图标键**画成图**时问它（`bench_rail._add_line`）。
+    """
+    direct = _COLUMN_FAMILY.get(f"{table}.{column}")
+    if direct is not None:
+        return direct
+    for _name, columns in ART_KEY_BATCHES:
+        if (table, column) not in columns:
+            continue
+        for sibling_table, sibling_column in columns:
+            found = _COLUMN_FAMILY.get(f"{sibling_table}.{sibling_column}")
+            if found is not None:
+                return found
+    return None
 
 
 #: `Options.OptionPicture` 里**不翻**的那些键的前缀 —— **按资产判，不是按族判**。

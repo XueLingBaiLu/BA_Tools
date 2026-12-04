@@ -41,6 +41,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ba_mod_maker.core.assets.families import art_key_siblings
 from ba_mod_maker.core.data.dataset import Instance, Table
 from ba_mod_maker.core.edit.refs import FOREIGN_TABLE
 
@@ -687,9 +688,13 @@ def lookup_rows(
 
 
 #: **资源键**那一列的下拉一次最多给多少条候选。
-#: 实测取值种类：`Units.ThumbnailFileName` 536 / `Weapons.HUDIcon` 740 /
-#: `Ammunitions.HUDIcon` 约 600 / `Options.OptionPicture` 约 400 —— 上限留够，再多也没人翻。
-RESOURCE_KEY_LIMIT = 400
+#: 实测取值种类（实例 54821）：`Units.ThumbnailFileName` 466 / `Weapons.HUDIcon` 473 /
+#: `Options.OptionPicture` 399 / `Ammunitions.HUDIcon` 127。
+#: ★ 2026-12-04 起候选是「同一批素材」的并集（`families.ART_KEY_BATCHES`）：最大那组
+#:   （武器图标 ∪ 选项图）**595** 条、缩略图那组 **573** 条、立绘那组 436 条。
+#:   上限必须比这组**还大**：卡在 400 时后半截字母（`INF_*` / `MOD_*` / `VEH_*`…）压根没进列表
+#:   —— 那就等于"所有图标都能候选"没做到，只是把缺的那几条换了个地方。
+RESOURCE_KEY_LIMIT = 1000
 
 
 def resource_key_candidates(
@@ -698,9 +703,9 @@ def resource_key_candidates(
     column: str,
     *,
     needle: str = "",
-    limit: int = RESOURCE_KEY_LIMIT,
+    limit: int | None = RESOURCE_KEY_LIMIT,
 ) -> tuple[str, ...]:
-    """**资源键**那一列在这张表里用过的值，按「像不像 `needle`」排好序；最多 `limit` 条。
+    """**资源键**那一列能填哪些键，按「像不像 `needle`」排好序；最多 `limit` 条（None = 全给）。
 
     适用面 = 词典判成 `CONTROL_RESOURCE` 的那些列（列名以 FileName / Icon / IconKey /
     Picture / AudioPreset / PresetName 结尾，见 `core/edit/dictionary.py`）——
@@ -709,32 +714,47 @@ def resource_key_candidates(
     用户口径（2026-10-01）：「缩略图我也要能直接输入然后搜索，而不是我去找然后复制名字，
     那个名字太长了，很难记」—— `US_STRYKER_RV-Label` 这种不该由人背下来。
 
-    候选只取**同一张表同一列已经用过的值**，三条理由：
+    ## 候选来自哪：**同一批素材**的列，不只是这一列（2026-12-04 扩）
 
-    1. 它们天然是「游戏认的合法键」（本来就写在这一列里，不是我们编的）；
-    2. 不用装游戏 —— 走 catalog 那条路要游戏目录，而且几族的图混在一起会给出无关的图
-       （单位的缩略图与弹药的图标是两批素材）；
-    3. 这正是用户今天手工做的事：翻一行用着它的，把名字复制过来。
+    原先只取「同一张表同一列已经用过的值」。用户 2026-12-04 报了一个反例：
+    「选项图标」那一格填 `INF_RPG7R`（一种**武器**的图标），**游戏认**，而候选栏里没有 ——
+    因为 `Options.OptionPicture` 这一列自己没出现过这个键，它只在 `Weapons.HUDIcon` 里
+    （实测 54821：`OptionPicture` 399 种 / `HUDIcon` 473 种，共用 **276** 个）。
+    ⇒ 现在按 `families.ART_KEY_BATCHES` 把**同一批素材的列**并起来（`art_key_siblings`），
+    分组与判据写在那张表上，这里只照它取。
+
+    为什么"并起来"是对的、也不出界：
+
+    1. 并进来的键**本来就是这一批素材的地址**（catalog 里与这一列的值落在同一个素材目录）；
+    2. 不装游戏也算得出来（走数据，不走 catalog）—— 分发出去的工具有的机器没装游戏；
+    3. 这仍不是"随便填"：跨批次的键（国旗 ↔ 专精图标、单位缩略图 ↔ 选项图）**不并**，
+       因为量出来它们一条共用的键都没有。
 
     排序三档与检索页同源（完全相等 > 以它开头 > 只是含它），比较走 `match_text`
     —— 西里尔 / 拉丁同形字也认（那条真 bug 的教训见 `fold_confusables`）。
+
+    `limit=None` = **全量**：收工校验要用完整名单判"这是搜索词还是完整键"
+    （截断了就会把合法的键误判成新键，见 `inline_editor._resource_key_value`）。
     """
     if table not in instance.table_names:
         return ()
-    target = instance.table(table)
-    try:
-        index = target.column_index(column)
-    except KeyError:
-        return ()  # 这一版数据里没这一列（映射不该因此炸）
     uniques: dict[str, None] = {}
-    for row in target.rows:
-        value = row[index]
-        if isinstance(value, str) and value.strip():
-            uniques.setdefault(value, None)
+    for source_table, source_column in art_key_siblings(table, column):
+        if source_table not in instance.table_names:
+            continue
+        target = instance.table(source_table)
+        try:
+            index = target.column_index(source_column)
+        except KeyError:
+            continue  # 这一版数据里没这一列（映射不该因此炸）
+        for row in target.rows:
+            value = row[index]
+            if isinstance(value, str) and value.strip():
+                uniques.setdefault(value, None)
     if not uniques:
         return ()
     if not needle.strip():
-        return tuple(sorted(uniques)[:limit])
+        return tuple(sorted(uniques)) if limit is None else tuple(sorted(uniques)[:limit])
     want = match_text(needle)
     ranked: list[tuple[int, str]] = []
     for value in uniques:
@@ -746,6 +766,8 @@ def resource_key_candidates(
         elif want in folded:
             ranked.append((_RANK_PART, value))
     ranked.sort(key=lambda item: (item[0], item[1]))
+    if limit is None:
+        return tuple(value for _rank, value in ranked)
     return tuple(value for _rank, value in ranked[:limit])
 
 
