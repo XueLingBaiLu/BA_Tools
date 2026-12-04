@@ -336,7 +336,11 @@ public static class ProbeDuo
                                     var sd = BaseMessage.Deserialize<ClientShortDeck>(pay);
                                     if (sd != null && sd.Hash == 888)
                                     {
-                                        // ★ 回声判据：发送者(客机)收到自己的 70 ⇒ 客户端会再发一次（乒乓根因）
+                                        // ★ 回声口径（2026-12-04 逐字节复量官方 conn1 抓包后改）：
+                                        //   官方 **回声给发送者** —— c2s 70 ×13 / s2c 70 ×9，9 条 s2c 去掉 f1(ClientId)
+                                        //   后与某条 c2s **逐字节相同（9/9）**，ClientId 全是发送者自己（9337）。
+                                        //   样本：c2s `10021804200528839ee69c04` → s2c `08f948 10021804200528839ee69c04`。
+                                        //   ⚠ 旧断言「70 不回声给发送者」是把条数差(13 vs 9)当成了证据 ⇒ 与官方相反，已废。
                                         if (isHost) h70lobby = true; else g70self = true;
                                         // ★ 改写判据：官方 c2s/s2c 除 ClientId 外逐字节相同 ⇒ Country 不许被服务端动
                                         if (sd.Country != Country.Russia) h70mut = true;
@@ -477,7 +481,7 @@ public static class ProbeDuo
         Check("lobby: both 202", h202 && g202);
         Check("lobby: 22 echo to both (guest Bravo/0)", h22echo && g22echo);
         Check("lobby: 70 relay guest->host", h70lobby);
-        Check("lobby: 70 不回声给发送者（>0 = 卡组乒乓源）", !g70self);
+        Check("lobby: 70 回声给发送者 = 官方口径（9/9 s2c 70 = c2s 补 ClientId）", g70self);
         Check("lobby: 70 元组不被服务端改写（Country/Spec/Hash 原样转达）", !h70mut);
         Check("lobby: 150 to both after Launching", h150 && g150);
         Check("room: 202#1 both seats via match.bin (slot Occupied+ClientId)", hr202 && gr202 && seatsOk);

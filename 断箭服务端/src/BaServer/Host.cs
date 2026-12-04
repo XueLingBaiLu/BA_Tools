@@ -358,7 +358,19 @@ public sealed class Host : IIncomingMessage
         };
         GalaxyCore.Start(config);
         Diag.Info("GalaxyCore started role=" + Role + " udp=" + Port + " (framework " + GalaxyCore.Version + ")");
-        if (Role == "lobby") HttpStatus.Start(5001);   // G3 跨机活厅查询口
+        // ★ 2026-12-04：状态口 5001 与用户正在跑的服务端**必然冲突**（我起第二个 lobby 时实测：
+        //   `SocketException 10048` 未捕获 ⇒ 整个 lobby 进程当场退出，探针以为"连不上"，看着像 22 条功能全坏）。
+        //   ⇒ ① `BA_STATUS_PORT` 可改口；② 起不来只报错不退出（lobby 主链路照常服务）。
+        if (Role == "lobby")
+        {
+            int statusPort = int.TryParse(Environment.GetEnvironmentVariable("BA_STATUS_PORT"), out int sp) && sp > 0 ? sp : 5001;
+            try { HttpStatus.Start(statusPort); }
+            catch (Exception ex)
+            {
+                Diag.Err("http-status 起不来（" + statusPort + "）: " + ex.Message
+                    + " ⇒ 跨机 /lobby-status 不可用，大厅主链路继续");
+            }
+        }
     }
 
     // ── 审批：hail = ServerAuthMessage（protobuf，契约 127/572 已对官方样本验证）──

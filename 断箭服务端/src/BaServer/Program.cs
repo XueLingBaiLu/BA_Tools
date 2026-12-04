@@ -10,6 +10,10 @@ public static class Program
         string role = "lobby"; int port = 30298;
         string probeHost = "127.0.0.1"; string appId = "BrokenArrowGameServer";   // 探针必须说真客户端同方言
         int roomPort = 30299; string roomHost = "127.0.0.1"; int timeoutMs = 25000; string ending = "";
+        // ★ 2026-12-04：探针默认打 30298/30299，但**用户自己的服务端常常就在那两个端口上跑着**。
+        //   实测事故：我在用户开着服务端时跑 probe-duo ⇒ 探针连到用户的大厅/房间，14 条 FAIL 全是串台（不是回归）。
+        //   ⇒ `--lobby-port=` 可把探针整条链搬到空端口（两个服务端进程也用同样两个端口起）。
+        int lobbyPort = 30298;
         // ⚠ 2026-12-03 实测：probe-duo 的流程要走过 准备阶段+部署阶段 才进 InProcess（默认 20s+60s=80s），
         //   而这里原先给它的默认超时是 25s（ProbeDuo.Run 自己的签名默认是 90000）⇒ 谁跑谁红，
         //   一跑就 12 条 FAIL 看着像 12 个功能缺失，实际全是超时（详见 STATUS 2026-12-03 块）。
@@ -27,6 +31,7 @@ public static class Program
                 case "host": probeHost = v; break;
                 case "app-id": appId = v; break;
                 case "room-port": roomPort = int.Parse(v); break;
+                case "lobby-port": lobbyPort = int.Parse(v); break;
                 case "room-host": roomHost = v; break;
                 case "timeout-ms": timeoutMs = int.Parse(v); duoTimeoutMs = timeoutMs; break;
                 case "ending": ending = v; break;
@@ -73,7 +78,7 @@ public static class Program
         if (role == "probe-scenario-room") { return ProbeScenarioRoom.Run(probeHost, port, appId, timeoutMs > 25000 ? timeoutMs : 45000); }
         if (role == "probe-duo")
         {
-            int rc = ProbeDuo.Run(probeHost, 30298, roomPort, appId, duoTimeoutMs, ending);
+            int rc = ProbeDuo.Run(probeHost, lobbyPort, roomPort, appId, duoTimeoutMs, ending);
             if (rc != 0)
             {
                 // 红的时候把"跑法"直接印出来，省得下次又把超时当成 12 个功能缺失。
@@ -84,7 +89,7 @@ public static class Program
             }
             return rc;
         }
-        if (role == "probe-spec") { return ProbeSpec.Run(probeHost, 30298, roomPort, appId, timeoutMs); }
+        if (role == "probe-spec") { return ProbeSpec.Run(probeHost, lobbyPort, roomPort, appId, timeoutMs); }
         if (role == "probe-join")
         {
             string gateA = "http://127.0.0.1:5000", gateB = "http://127.0.0.1:5002";
