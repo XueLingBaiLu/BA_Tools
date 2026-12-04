@@ -33,7 +33,7 @@ uv sync --all-extras
 
 在启动服务端与客户端的情况下，<span style="color:red">建议将反作弊关闭再启动，不然可能有封号风险。
 
-服务端与客户端会修改游戏的global-metadata.dat 文件，以将API 接入本地，因此<span style="color:green">建议在游玩过后通过验证游戏的完整性还原游戏</span>。目前只测试过遭遇战可以正常运行，场景没有测试。
+服务端与客户端会修改游戏的global-metadata.dat 文件，以将API 接入本地，因此<span style="color:green">建议在游玩过后通过验证游戏的完整性还原游戏</span>。目前遭遇战（含部署阶段）与场景房（含 20 秒准备阶段）均已实测可正常运行。
 
 作者本人目前使用的是Steam上的<span style="color:white">Porthole</span>软件进行自建服务端联机，通过<span style="color:white">Porthole</span>开放端口后，启动服务端与客户端，会要你输入IP地址，直接回车即可。待服务端与客户端都启动完毕过后，再启动游戏，多人游戏中，即可创建遭遇战房间。
 

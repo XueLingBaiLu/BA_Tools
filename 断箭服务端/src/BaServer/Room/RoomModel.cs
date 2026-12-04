@@ -50,7 +50,8 @@ public static class RoomModel
         ScenarioMeta meta = null, Map map = null, LobbyType lt = LobbyType.Skirmish, List<BaProto.Wire.MatchBot> bots = null)
     {
         var teams = new Dictionary<TeamSide, RoomTeamData>();
-        foreach (var (side, n) in new[] { (TeamSide.Alpha, 5), (TeamSide.Bravo, 5), (TeamSide.Spectators, 8), (TeamSide.NotDefined, 8) })
+        // ★ 2026-12-04：同 LobbyModel —— 对局房间 202 也受 SyncScenarioSlots 的 10 格上界约束，8 → 10。
+        foreach (var (side, n) in new[] { (TeamSide.Alpha, 5), (TeamSide.Bravo, 5), (TeamSide.Spectators, 10), (TeamSide.NotDefined, 10) })
         {
             var clients = new ConcurrentDictionary<int, ClientInfo>();
             var slots = new LobbySlot[n];

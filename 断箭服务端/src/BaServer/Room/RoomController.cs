@@ -28,6 +28,11 @@ namespace BaServer.Room;
 //   部署到点 → 152=20 + 对局时钟(1, 首帧 freeze=1) + 1Hz 心跳(81 f1=12)
 //   81 计时器帧形状 = 08 14 12 0a [id][f32][freeze][00×4]（36,636 条抓包样本）
 //   218→219 框架原生处理（GalaxyCoreServer.cs:13702），⛔ 不重复实现。
+//   ── 场景房（官方抓包 _work\capture-scenario\20261204-122650\conn2-match.jsonl，逐帧读数）──
+//     与遭遇战**同一条**进房路：154(加载完) → 152=1 → 0.35s 后 202#2(拆遮罩) → 准备倒计时 id=10 从 ~20.0 递减
+//     → 到点 152=20 + timer id=1（本局时长）+ timer id=10 = -1.000（收掉准备计时器）；**无 152=10 部署阶段**。
+//     官方读数：154@13.030 → 202#2@13.403 → 152=1@13.789 → id=10 19.900@15.789 → 152=20@35.791（1→20 = 22.0s）。
+//     ⛔ 进房就搬 GameRoom ⇒ 客户端在新实例里加载、154 之后没有"拆遮罩的切换" ⇒ 遮罩图不消失（2026-12-04 真机）。
 public sealed class RoomController
 {
     private readonly Host _host;
@@ -40,6 +45,7 @@ public sealed class RoomController
     private int _netIdSeq = 1000;
     private bool _votingEndSent;
     private bool _battleSwitched;
+    private bool _85Sent;
     private readonly HashSet<int> _loaded1 = new();
     private readonly HashSet<int> _loaded2 = new();
     private static readonly Random Rng = new();
@@ -130,6 +136,9 @@ public sealed class RoomController
         _inst = inst;
         if (_gen == 0) NewMatch();
         Diag.Info("room enter: client=" + c.Id + " phase=" + _phase.Phase + " seed=" + _seed + " fightId=" + _fightId);
+        // ⛔ 进房不许搬 GameRoom（2026-12-04 12:5x 真机：搬早了 ⇒ 客户端在 GameRoom 里加载、遮罩图不消失）。
+        //   遮罩由「客户端先加载完(154) → 0.35s 后切 GameRoom」拆掉＝遭遇战实证路径（SwitchToBattle 注释）。
+        //   场景房与遭遇战在这里完全同路；区别只在相位到点之后（准备到点直接进对局，没有部署阶段）。
         // 补发当前相位（中途加入也收得到；只发不写状态）
         c.SendMessage(MsgCodes.RoomChangedStatus, new[] { (byte)_phase.Phase }, GalaxyDeliveryType.reliableOrdered);
         EchoDecks();
@@ -144,6 +153,7 @@ public sealed class RoomController
         _fightId = Rng.Next(1000000, 9999999);
         _votingEndSent = false;
         _battleSwitched = false;
+        _85Sent = false;
         _loaded1.Clear(); _loaded2.Clear();
         _prepare.Started = _deploy.Started = _match.Started = _obj31.Started = _obj33.Started = false;
         _match.FirstSent = false;
@@ -209,6 +219,8 @@ public sealed class RoomController
         {
             case MsgCodes.RoomClientReadyToPlay:   // 154：我加载完了（载荷空）
                 Broadcast154(client.Id);
+                // ★ 场景房与遭遇战走同一条「加载完才切 GameRoom」的路（遮罩靠这次切换拆掉）。
+                //   ⛔ 之前场景房在进房时就切 ⇒ 客户端在新实例里加载，154 之后没有切换 ⇒ 遮罩图不消失（2026-12-04 12:5x 真机）。
                 if (!_battleSwitched)
                 {
                     _loaded1.Add(client.Id);
@@ -338,6 +350,26 @@ public sealed class RoomController
                 {
                     var vc = client as BaClient;
                     if (vc == null || _phase.AtLeast(RoomStatus.End)) break;
+                    if (MatchType == LobbyType.Scenario)
+                    {
+                        // 官方场景房：55 直接生效（抓包 65.174 c2s 55 → 65.595 s2c 55+56，无时间限制）
+                        _surrenderVotes.Add(vc.Id);
+                        var vd0 = new NetworkCommon.Messages.VotingData
+                        {
+                            Initiator = vc.Id,
+                            TeamSide = vc.Team,
+                            AcceptedVotes = new ConcurrentBag<int>(_surrenderVotes),
+                            RefusedVotes = new ConcurrentBag<int>(),
+                            VotersCount = _host.Roster.Count(x => x.Team == vc.Team),
+                            VotesRequired = 1,
+                        };
+                        _inst?.SendMessageToAll(MsgCodes.VoteSurrender, vd0.Serialize(), GalaxyDeliveryType.reliableOrdered);
+                        _inst?.SendMessageToAll(MsgCodes.VotingSurrenderEnd, new byte[] { (byte)vc.Team, 1 }, GalaxyDeliveryType.reliableOrdered);
+                        var winner0 = vc.Team == TeamSide.Alpha ? TeamSide.Bravo : TeamSide.Alpha;
+                        Diag.Info("55 scenario surrender immediate team=" + vc.Team);
+                        EndMatch("surrender (scenario immediate)", EndMatchReason.Surrender, winner0);
+                        break;
+                    }
                     bool vote = data != null && data.Length > 0 && (data[0] & 1) != 0;   // BitGalaxy bool bit0
                     if (!vote) { Diag.Info("55 surrender refusal from=" + vc.Id + " (not tracked)"); break; }
                     _surrenderVotes.Add(vc.Id);
@@ -483,7 +515,10 @@ public sealed class RoomController
             foreach (var c in _host.Roster) Broadcast154(c.Id);
             // ★ 切换后**停留在准备阶段（status=1）**＋准备倒计时（官方实测 01→0a 间隔 21.5s，timerId=10 走 ~20s）。
             //   ⛔ 切换即进部署＝吞掉准备阶段（2026-11-27 02:28 用户点名）。到点才进部署。
+            // 场景房同一条准备倒计时（id=10，秒数从 20.0 递减＝官方 19.900 帧），只是到点后不进部署直接开打。
             StartCd(_prepare, EnvMs("BA_PREPARE_MS", 20000));
+            // 官方场景房 85@13.890 落在准备阶段（客户端在准备期就把起始单位吐出来）⇒ 场景房这里就开闸。
+            if (MatchType == LobbyType.Scenario && Once85) SendBuildingSyncOnce();
         }
         catch (Exception ex) { Diag.Err("switch battle: " + ex); }
     }
@@ -502,6 +537,21 @@ public sealed class RoomController
             c.SendMessage(MsgCodes.BuildingSync, BuildingSyncPayload, GalaxyDeliveryType.reliable);
         }
         Diag.Tx("-> 85 BuildingSync (开 IsBuildingInitSync 闸) -> " + _host.Roster.Count + " client(s)");
+    }
+
+    // 85 只发一次（场景房在准备阶段就发：官方 85@13.890 = 152=1 后 0.1s）
+    private void SendBuildingSyncOnce()
+    {
+        if (_85Sent) return;
+        _85Sent = true;
+        SendBuildingSync();
+    }
+
+    // 81 计时器帧直发（用于 -1.000 收计时器；官方 35.791 id=10 = -1.000）
+    private void SendTimerRaw(byte id, float sec)
+    {
+        _inst?.SendMessageToAll(MsgCodes.ScenarioCommand, CountdownBody(id, sec, false), GalaxyDeliveryType.reliable);
+        Diag.Tx("-> 81 timer id=" + id + " sec=" + sec.ToString("F3"));
     }
 
     // 官方 210.Data = 客户端 80 原载荷 + 在 f10 后插入 f19(UID)（二代 InsertSpawnField19，逐字节保真）
@@ -806,6 +856,16 @@ public sealed class RoomController
         }
         TickCd(_prepare, () =>
         {
+            if (MatchType == LobbyType.Scenario)
+            {
+                // 官方 35.791：152=20 + id=1=2700.0（本局时长）+ id=10=-1.000（收掉准备计时器）。
+                // ⛔ 中间没有 152=10 部署阶段（用户原话「场景房有准备阶段！没部署阶段！」）。
+                Advance(RoomStatus.InProcess, "scenario: prepare elapsed -> InProcess (no deployment)");
+                SendTimerRaw(10, -1f);
+                StartCd(_match, MatchMs());
+                if (Once85) SendBuildingSyncOnce();
+                return;
+            }
             // 准备到点 → 部署阶段（官方：01→0a 间隔 ~20s）
             Advance(RoomStatus.DeploymentPhase, "prepare elapsed");
             StartCd(_deploy, EnvMs("BA_DEPLOY_MS", 60000));

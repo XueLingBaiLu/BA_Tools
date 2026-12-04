@@ -249,6 +249,55 @@ public static class SelfTest
         }
         catch (Exception ex) { Check("80->210 parity: " + ex.Message, false); }
 
+        // ── 2026-12-04：24 下行的 botId 取「场景 meta 声明的 BotId」（官方抓包 43.733 逐槽相同）──
+        var stMeta = new LobbyState
+        {
+            ScenarioMeta = new ScenarioMeta
+            {
+                Slots = new Dictionary<TeamSide, List<ScenarioMetaSlot>>
+                {
+                    { TeamSide.Alpha, new List<ScenarioMetaSlot>
+                        {
+                            new ScenarioMetaSlot { IsBot = false },
+                            new ScenarioMetaSlot { IsBot = true, BotId = 3 },
+                            new ScenarioMetaSlot { IsBot = true, BotId = 10 },
+                        }
+                    },
+                }
+            }
+        };
+        Check("24 botId: meta 声明 Alpha[1]=3 ⇒ 3", Lobby.LobbyCommands.MetaBotId(stMeta, TeamSide.Alpha, 1) == 3);
+        Check("24 botId: meta 声明 Alpha[2]=10 ⇒ 10", Lobby.LobbyCommands.MetaBotId(stMeta, TeamSide.Alpha, 2) == 10);
+        Check("24 botId 负控: 该槽不是 bot ⇒ 0", Lobby.LobbyCommands.MetaBotId(stMeta, TeamSide.Alpha, 0) == 0);
+        Check("24 botId 负控: meta 未声明该队 ⇒ 0", Lobby.LobbyCommands.MetaBotId(stMeta, TeamSide.Bravo, 0) == 0);
+        Check("24 botId 负控: 没有 28 ⇒ 0（回退计数器）", Lobby.LobbyCommands.MetaBotId(new LobbyState(), TeamSide.Alpha, 1) == 0);
+
+        // ── 2026-12-04 场景房摊槽（对齐客户端 LobbyState.SyncScenarioSlots）──
+        var metaS = new ScenarioMeta
+        {
+            Name = "t",
+            Slots = new Dictionary<TeamSide, List<ScenarioMetaSlot>>
+            {
+                { TeamSide.Alpha, new List<ScenarioMetaSlot>
+                    { new ScenarioMetaSlot { Mandatory = true },
+                      new ScenarioMetaSlot { IsBot = true, BotId = 3, BotNameIdx = 16 } } },
+            }
+        };
+        var stS = Lobby.LobbyModel.Build(1, "h", "lobby", LobbyType.Scenario).State;
+        Lobby.ScenarioSlots.Apply(stS, metaS, null);
+        Check("场景摊槽: 未声明槽 = 不可用(30)", stS.Teams[TeamSide.Alpha].Slots[4].Status == LobbySlotStatus.Inaccessible);
+        Check("场景摊槽负控: 未声明槽不是 Free(1)", stS.Teams[TeamSide.Alpha].Slots[4].Status != LobbySlotStatus.Free);
+        Check("场景摊槽: 声明 bot 槽 = 40 且 BotId=3",
+              stS.Teams[TeamSide.Alpha].Slots[1].Status == LobbySlotStatus.OccupiedByBot
+              && stS.Teams[TeamSide.Alpha].Slots[1].BotId == 3);
+        Check("场景摊槽: Mandatory 落库", stS.Teams[TeamSide.Alpha].Slots[0].Mandatory);
+        Check("场景房 Teams = 5/5/10/10",
+              stS.Teams[TeamSide.Spectators].Slots.Length == 10 && stS.Teams[TeamSide.NotDefined].Slots.Length == 10);
+        var botsS = Lobby.ScenarioSlots.BotsFromMeta(stS, metaS);
+        Check("场景 bot 登记: 1 条/Alpha[1]/BotId=3/FromScenario",
+              botsS.Count == 1 && botsS[0].Team == TeamSide.Alpha && botsS[0].Slot == 1
+              && botsS[0].BotId == 3 && botsS[0].FromScenario);
+
         Console.WriteLine(fail == 0 ? "[selftest] PASS" : "[selftest] FAIL=" + fail);
         return fail;
     }

@@ -60,31 +60,44 @@ public static class LobbyCommands
         sd.ClientId = client.Id;   // ★ 用发这条消息的人（非房主）
         var c = host.FindClient(client.Id);
         if (c != null) c.ShortDeck = sd;
-        // ★ 写进 lobby State（202 的专精图标读 ClientInfo/slot.ShortDeck；不写则恒 Spec0=问号）
+        // ★ 2026-12-04（读当前版 ISIL 后定的口径）：⛔ 既不改写卡组元组，也不借 70 改队伍国家。
+        //   依据①：官方抓包（conn1-lobbyroom 20261204）里 c2s 70 与 s2c 70 **除 ClientId 外逐字节相同**
+        //          （`10 02 18 04 20 05 28 …` → `08 f9 48 10 02 18 04 20 05 28 …`）⇒ 官方从不做国家钳制。
+        //   依据②：客户端 `TeamPanelPlayerInfo.SetDeckInfo` 判的是「这张卡在不在允许集里」；
+        //          把 Country 换成队伍国家而 Spec/Hash 仍是原卡，客户端本地就**反查不到任何一张卡** ⇒ 回落默认卡组。
+        //   队伍国家只由 21（房主设定）决定；BA_LEGACY_DECK_CLAMP=1 可退回旧行为做 A/B。
+        bool clamp = Environment.GetEnvironmentVariable("BA_LEGACY_DECK_CLAMP") == "1";
         if (c != null && host.LobbyFor(client.Id)?.State?.Teams != null
             && host.LobbyFor(client.Id).State.Teams.TryGetValue(c.Team, out var team))
         {
-            // ★ 规则（用户厘清）：队伍国家由房主设定(21/AllowedCountries)，玩家进队被限制在该队国家。
-            //   70 上报的卡组国家钳制到该队允许国家，⛔ 反向改队伍国家。
-            // ★ 规则：房主上报=设定该队国家；客机上报=被钳制到该队国家。
-            Country[] pool = null;
-            if (host.LobbyFor(client.Id).State.Options.AllowedCountries != null)
-                host.LobbyFor(client.Id).State.Options.AllowedCountries.TryGetValue(c.Team, out pool);
-            Country tc;
-            if (c.Id == host.LobbyFor(client.Id).State.HostId)
+            if (clamp)
             {
-                tc = sd.Country != Country.Random ? sd.Country : (pool != null && pool.Length > 0 ? pool[0] : Country.Russia);
-                ApplyTeamCountry(host, client, c.Team, tc);
+                Country[] pool = null;
+                if (host.LobbyFor(client.Id).State.Options.AllowedCountries != null)
+                    host.LobbyFor(client.Id).State.Options.AllowedCountries.TryGetValue(c.Team, out pool);
+                Country tc;
+                if (c.Id == host.LobbyFor(client.Id).State.HostId)
+                {
+                    tc = sd.Country != Country.Random ? sd.Country : (pool != null && pool.Length > 0 ? pool[0] : Country.Russia);
+                    ApplyTeamCountry(host, client, c.Team, tc);
+                }
+                else
+                {
+                    tc = (pool != null && pool.Length > 0) ? pool[0] : sd.Country;
+                    if (sd.Country != tc) sd.Country = tc;
+                }
+                if (team.Clients != null && team.Clients.TryGetValue(c.Id, out var ci0)) { ci0.ShortDeck = sd; ci0.Country = tc; }
+                if (c.Slot >= 0 && c.Slot < team.Slots.Length) { team.Slots[c.Slot].ClientShortDeck = sd; team.Slots[c.Slot].Country = tc; }
             }
             else
             {
-                tc = (pool != null && pool.Length > 0) ? pool[0] : sd.Country;
-                if (sd.Country != tc) sd.Country = tc;   // 客机钳制
+                if (team.Clients != null && team.Clients.TryGetValue(c.Id, out var ci)) ci.ShortDeck = sd;   // 原样存
+                if (c.Slot >= 0 && c.Slot < team.Slots.Length) team.Slots[c.Slot].ClientShortDeck = sd;      // 原样存
             }
-            if (team.Clients != null && team.Clients.TryGetValue(c.Id, out var ci)) { ci.ShortDeck = sd; ci.Country = tc; }
-            if (c.Slot >= 0 && c.Slot < team.Slots.Length) { team.Slots[c.Slot].ClientShortDeck = sd; team.Slots[c.Slot].Country = tc; }
         }
         host.SyncSession(host.SessionOf(client.Id));
+        // ★ 2026-12-04 对齐官方：官方抓包（当前版本）里 4 条 c2s 70 → 3 条 s2c 70 **发回给发送者**
+        //   （s2c 带 ClientId=285458）。我们上一版删掉了回声，与官方不一致 ⇒ 恢复包含发送者。
         host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.ClientChangeDeck, sd.Serialize());
         Diag.Info("70 deck stored client=" + sd.ClientId + " country=" + sd.Country + "（只存不校验，永不发 72）");
     }
@@ -115,7 +128,9 @@ public static class LobbyCommands
             host.LobbyTimerMinutes = t.Value;
         host.LobbyFor(client.Id).State.Options = opt;
         host.SyncSession(host.SessionOf(client.Id));
-        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyOptions, opt.Serialize());   // 含发送者（UI 刷新挂事件上）
+        // ★ 2026-12-04 对齐官方：官方当前版本对 27 是**原样回声 79 B**（不发我们拼的 106 B 合并版）。
+        //   合并后的 opt 只用于服务端状态（opt 已在上面写进 State），对外发原始字节。
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyOptions, data);
         Diag.Info("27 options merged lobbyType=" + opt.LobbyType + " map=" + opt.Map?.Name);
     }
 
@@ -130,9 +145,16 @@ public static class LobbyCommands
         }
         host.LobbyFor(client.Id).State.ScenarioMeta = sm;   // ★ 必须落库（202 用它，否则国旗/预设乱）
         if (sm.Map != null) host.LobbyFor(client.Id).State.Options.Map = sm.Map;
-        host.SyncSession(host.SessionOf(client.Id));
-        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyScenarioMeta, sm.Serialize());
-        Diag.Info("28 meta stored name=" + sm.Name + " map=" + sm.Map?.Name);
+                host.ApplyScenarioMeta(host.LobbyFor(client.Id), sm);
+host.SyncSession(host.SessionOf(client.Id));
+        // ★ 2026-12-04：28 **直传原始字节**（官方口径=原样转达）。
+        //   原来走「反序列化→再序列化」：ScenarioMeta.Slots 是 Dictionary，protobuf-net 重编码
+        //   不保证与原文逐字节一致（顺序/长度前缀都可能变）。客户端按 28 重建场景状态，
+        //   任何差异都可能让它算出的可用卡组/槽位与本地场景文件对不上（症状：选完卡组弹回默认）。
+        byte[] reser = sm.Serialize();
+        host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyScenarioMeta, data);
+        Diag.Info("28 relay=raw(" + (data?.Length ?? 0) + "B) 再序列化长度=" + (reser?.Length ?? 0)
+                  + "（相同=无损；不同=旧口径会改动字节） name=" + sm.Name + " map=" + sm.Map?.Name);
     }
 
     private static void ChangeSlot(Host host, byte[] data, BaseClient client)
@@ -287,8 +309,10 @@ public static class LobbyCommands
         if (status == (byte)LobbySlotStatus.OccupiedByBot)
         {
             if (humanHere) { Diag.Info("24 ignored: human at " + side + "[" + slot + "]"); return; }   // ⛔ AI 不许覆盖真人
+            int metaId = MetaBotId(host.LobbyFor(client.Id).State, side, slot);
             var bot = host.Bots.Find(b => b.Team == side && b.Slot == slot);
-            if (bot == null) { bot = new BaBot { Team = side, Slot = slot, BotId = host.NextBotId() }; host.Bots.Add(bot); }
+            if (bot == null) { bot = new BaBot { Team = side, Slot = slot, BotId = metaId > 0 ? metaId : host.NextBotId() }; host.Bots.Add(bot); }
+            else if (metaId > 0) bot.BotId = metaId;
             bot.Preset = preset; bot.NameIdx = nameIdx;
             botId = bot.BotId;
             host.LobbyFor(client.Id).SetSlot(side, slot, LobbySlotStatus.OccupiedByBot, preset, nameIdx, botId);
@@ -313,5 +337,20 @@ public static class LobbyCommands
         enc[7] = preset; enc[8] = nameIdx;
         host.BroadcastLobby(host.SessionOf(client.Id), MsgCodes.LobbyChangeSlotStatus, enc);
         Diag.Info("24 slot-status " + side + "[" + slot + "]=" + status + " botId=" + botId);
+    }
+
+    // 24 下行的 botId：官方抓包里它是**场景 meta 声明的 BotId**（conn1/lobbyroom 抓包 43.733：
+    // Alpha[1]=3、Alpha[2]=10、Alpha[3]=11、Alpha[4]=12、Bravo[0]=5…，与 28 的 Slots[side][slot].BotId
+    // 逐槽相同），不是自增计数器。我们原来用 NextBotId()（1001+），客户端按 meta 值校验 ⇒ 立刻重发 24
+    // （真机 11:16:34–41：每 ~0.7s 一轮 70 + 4×24，同期客户端每 ~0.5s 打一次 US_DEFAULT_DECK）。
+    // 没有 meta 声明（未发 28 的纯手点 AI）时回退计数器。
+    internal static int MetaBotId(LobbyState st, TeamSide side, int slot)
+    {
+        var meta = st?.ScenarioMeta;
+        if (meta?.Slots == null) return 0;
+        if (!meta.Slots.TryGetValue(side, out var list) || list == null) return 0;
+        if (slot < 0 || slot >= list.Count) return 0;
+        var ms = list[slot];
+        return ms != null && ms.IsBot && ms.BotId > 0 ? ms.BotId : 0;
     }
 }

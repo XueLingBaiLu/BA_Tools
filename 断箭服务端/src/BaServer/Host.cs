@@ -120,13 +120,98 @@ public sealed class Host : IIncomingMessage
         s.Instance.CustomDataBytes = s.Lobby.State.Serialize();
     }
 
+
+    // ── 场景房（LobbyType.Scenario）：28 到达后把槽位摊进本会话 LobbyState + 登记场景声明的 bot ──
+    // 客户端收到 28 会在本地摊一遍，但 202 是服务端写的：我们不摊，下一份 202 就把它的 bot 槽抹掉
+    // ⇒ ValidateScenarioSlots 判「Mandatory 槽没人」→ 开不了局。
+    public void ApplyScenarioMeta(LobbyModel lobby, NetworkCommon.Messages.Game.ScenarioMeta meta)
+    {
+        if (lobby?.State == null || meta == null) return;
+        var lt = lobby.State.Options?.LobbyType ?? LobbyType.Custom;
+        if (lt != LobbyType.Scenario) { Diag.Info("scenario slots: skip (lobbyType=" + lt + ")"); return; }
+
+        var evicted = new List<(TeamSide team, int slot, int clientId)>();
+        BaServer.Lobby.ScenarioSlots.Apply(lobby.State, meta, (team, slot, id) => evicted.Add((team, slot, id)));
+
+        int removed = Bots.RemoveAll(b => b.FromScenario);
+        var add = BaServer.Lobby.ScenarioSlots.BotsFromMeta(lobby.State, meta);
+        Bots.AddRange(add);
+
+        LobbySession sess = null;
+        foreach (var x in Sessions.Values) if (ReferenceEquals(x.Lobby, lobby)) { sess = x; break; }
+        foreach (var e in evicted)
+        {
+            var seat = WaitListSeat(lobby, e.clientId);
+            var bc = sess?.Roster.Find(r => r.Id == e.clientId);
+            if (bc != null) { bc.Team = seat.team; bc.Slot = seat.slot < 0 ? 0 : seat.slot; }
+            Diag.Info("scenario slots: " + e.team + "[" + e.slot + "] 不可用 ⇒ client=" + e.clientId + " 挪候补 " + seat.team + "[" + seat.slot + "]");
+        }
+
+        foreach (var kv in meta.Slots)
+        {
+            if (kv.Key != TeamSide.Alpha && kv.Key != TeamSide.Bravo) continue;
+            Country? pick = null;
+            if (kv.Value != null)
+                foreach (var ms in kv.Value)
+                    if (ms?.AllowedCountries != null && ms.AllowedCountries.Length > 0 && ms.AllowedCountries[0] != Country.Random)
+                    { pick = ms.AllowedCountries[0]; break; }
+            if (pick == null) continue;
+            if (lobby.State.Options.AllowedCountries == null)
+                lobby.State.Options.AllowedCountries = new Dictionary<TeamSide, Country[]>();
+            lobby.State.Options.AllowedCountries[kv.Key] = new[] { pick.Value };
+            if (lobby.State.Teams.TryGetValue(kv.Key, out var tm))
+            {
+                tm.Country = pick.Value;
+                if (tm.Slots != null) foreach (var sl in tm.Slots) sl.Country = pick.Value;
+                if (tm.Clients != null) foreach (var ci in tm.Clients.Values) ci.Country = pick.Value;
+            }
+            Diag.Info("scenario team country: " + kv.Key + " = " + pick.Value + "（meta 声明）");
+        }
+        Diag.Info("scenario slots: applied name=" + meta.Name + " bots=" + add.Count + " stale=" + removed + " evicted=" + evicted.Count);
+    }
+
+    private static (TeamSide team, int slot) WaitListSeat(LobbyModel lobby, int clientId)
+    {
+        lobby.RemoveHuman(clientId);
+        if (lobby.State.Teams.TryGetValue(TeamSide.NotDefined, out var t) && t.Slots != null)
+            for (int i = 0; i < t.Slots.Length; i++)
+            {
+                var s = t.Slots[i];
+                if (s == null || s.Status != LobbySlotStatus.Free) continue;
+                s.Status = LobbySlotStatus.Occupied;
+                s.ClientId = clientId;
+                t.Clients[clientId] = lobby.InfoOf(clientId, "client" + clientId, TeamSide.NotDefined, i, false);
+                return (TeamSide.NotDefined, i);
+            }
+        return (TeamSide.NotDefined, -1);
+    }
+
     // 出站广播：逐客户端按视角翻译（22/24/21/205 的队字节）。
     public void BroadcastLobby(byte code, byte[] data) => BroadcastLobby(null, code, data);
 
     public void BroadcastLobby(LobbySession s, byte code, byte[] data)
     {
         var targets = s != null ? s.Roster : AllLobbyClients();
+        // 2026-12-04 排障：「选完卡组弹回默认」需要知道服务端回了什么 ⇒ 每个下行都留一行 Tx（只加日志）。
+        Diag.Tx("lobby-> code=" + code + " len=" + (data?.Length ?? 0) + " targets=" + targets.Count
+                + " hex=" + Diag.Hex(data, 64));
         foreach (var c in targets) c.SendMessage(code, data, GalaxyDeliveryType.reliableOrdered);
+    }
+
+    // 广播给会话内**除 exceptId 以外**的人。70 专用。
+    // 依据（2026-12-04，两条独立读数）：
+    //   ① 官方抓包单人房 c2s 70 ×13 / s2c 70 ×9 ⇒ 官方**不把 70 回给发送者**；
+    //   ② probe-duo 的 `lobby: 70 不回声给发送者` 在基线是 FAIL：回给发送者后客户端
+    //      SetDeckInfo→ChangeClientDeck 会再发一次 ⇒ 真机日志里两张卡组 ~2s 一轮乒乓。
+    // ⛔ 24 不走这里：官方抓包 20 上 / 20 下 ⇒ 24 是要回声给发送者的。
+    public void BroadcastLobbyExcept(LobbySession s, int exceptId, byte code, byte[] data)
+    {
+        var targets = s != null ? s.Roster : AllLobbyClients();
+        foreach (var c in targets)
+        {
+            if (c.Id == exceptId) continue;
+            c.SendMessage(code, data, GalaxyDeliveryType.reliableOrdered);
+        }
     }
 
     public void Send150ToAll() => Send150ToAll(null);

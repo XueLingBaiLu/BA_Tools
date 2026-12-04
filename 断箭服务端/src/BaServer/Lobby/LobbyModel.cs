@@ -38,7 +38,10 @@ public sealed class LobbyModel
             StartingIncome = 300f,
         };
         var teams = new ConcurrentDictionary<TeamSide, RoomTeamData>();
-        foreach (var (side, n) in new[] { (TeamSide.Alpha, 5), (TeamSide.Bravo, 5), (TeamSide.Spectators, 8), (TeamSide.NotDefined, 8) })
+        // ★ 2026-12-04：Spectators/NotDefined 8 → 10。客户端 SyncScenarioSlots 对这两支固定迭代 10 格
+        //   （ISIL isil_1216 LobbyState.txt:113-128/147-148）；8 格时场景房收到 28 就在 i=8 越界崩
+        //   （真机 Gamelog 2026-12-03 18:27:33 已证）。
+        foreach (var (side, n) in new[] { (TeamSide.Alpha, 5), (TeamSide.Bravo, 5), (TeamSide.Spectators, 10), (TeamSide.NotDefined, 10) })
         {
             var slots = new LobbySlot[n];
             for (int i = 0; i < n; i++) slots[i] = new LobbySlot { Status = LobbySlotStatus.Free };

@@ -11,4 +11,5 @@ public sealed class BaBot
     public byte Preset;
     public byte NameIdx;
     public Country Country = Country.Random;
+    public bool FromScenario;
 }

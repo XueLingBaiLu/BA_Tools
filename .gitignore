@@ -39,6 +39,14 @@
 **/patches/
 **/*.patchdelta
 
+# ⛔ 日志 / 抓包 / 临时工作目录（用户 2026-12-04 明确要求：「别把一堆 log 文件塞我的 github 仓里」）
+#   实测：`断箭服务端/_work/capture-official-room/` 曾整目录是未跟踪且**没被忽略**的，
+#   一次 `git add -A` 就会把 835 KB 抓包 + 5 个 .out.log 全推上去（`git check-ignore` rc=1 证明）。
+**/_work/
+**/*.log
+**/*.jsonl
+**/*.out.txt
+
 # 开发期探针的**数据产物**（脚本是源码、已进库；JSON 读数重跑就有）
 **/_probe/*.json
 

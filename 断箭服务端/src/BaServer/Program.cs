@@ -69,6 +69,8 @@ public static class Program
         if (role == "transform-analysis") { return TransformAnalysis.Run(args.Length > 1 ? args[1] : System.IO.Path.Combine(AppContext.BaseDirectory, "captures", "room-31085.bin")); }
         if (role == "probe") { return Probe.Run(probeHost, port, appId); }
         if (role == "probe-room") { return ProbeRoom.Run(probeHost, port, appId, timeoutMs); }
+        // 场景房相位探针（room 级）：要等 2s settle + 20s 准备 + 收尾帧 ⇒ 默认给 45s（官方实测 1→对局 22.0s）
+        if (role == "probe-scenario-room") { return ProbeScenarioRoom.Run(probeHost, port, appId, timeoutMs > 25000 ? timeoutMs : 45000); }
         if (role == "probe-duo")
         {
             int rc = ProbeDuo.Run(probeHost, 30298, roomPort, appId, duoTimeoutMs, ending);

@@ -61,6 +61,20 @@ public static class ProbeDuo
             AppVersion = "duo-0.1",
         }.Serialize();
     }
+    // 仅在 BA_DUMP202_DIR 设置时把收到的 202 原始字节落盘（排查「客户端把 deck 判成默认」用；默认不写盘）
+    private static void Dump202(string who, byte[] payload, bool after70)
+    {
+        string dir = Environment.GetEnvironmentVariable("BA_DUMP202_DIR");
+        if (string.IsNullOrEmpty(dir) || payload == null) return;
+        try
+        {
+            System.IO.Directory.CreateDirectory(dir);
+            string tag = after70 ? "-after70" : "-join";
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "202-" + who + tag + ".bin"), payload);
+        }
+        catch { }
+    }
+
     private static byte[] HailJoin(string token, int inst)
     {
         return new ServerAuthMessage { Token = token, JoinData = new JoinMessage { InstanceId = inst }, AppVersion = "duo-0.1" }.Serialize();
@@ -84,6 +98,8 @@ public static class ProbeDuo
         bool hr202 = false, gr202 = false, seatsOk = false, h154a = false, g154a = false, got1521 = false, h155sent = false;
         bool got54 = false, h154b = false, g154b = false, got202b = false, got15220 = false, g80sent = false;
         bool h210 = false, g210 = false, spawnOk = false, h70relay = false, h81relay = false, h122relay = false;
+        // 2026-12-04：大厅阶段 70 的回声判据（用户报「切换卡组坏」的机械尺子）
+        bool h70lobby = false, g70self = false, g70sent = false, h70mut = false;
         bool hModeSent = false, h8111 = false, h82ok = false;
         bool hOwnSpawn = false, deathSent = false, h255 = false, g255 = false, h120ok = false, got85 = false, g81self = false, hFreezeBad = false, hScore12 = false;
         bool hT2 = false, h55 = false, h56 = false, h82end = false;
@@ -124,6 +140,13 @@ public static class ProbeDuo
                     g.Game(MsgCodes.LobbyClientChangeSlot, b);
                     g22sent = true;
                     Diag.Info("duo: guest sent 22 Bravo/0");
+                }
+                if (h22echo && g22echo && !g70sent)
+                {
+                    // 大厅里让**客机**发一条 70：房主应收到（转达），客机自己**不应**收到回声。
+                    g.Game(MsgCodes.ClientChangeDeck, new ClientShortDeck { ClientId = g.Id, Country = Country.Russia, Hash = 888 }.Serialize());
+                    g70sent = true;
+                    Diag.Info("duo: guest sent 70 (lobby, hash=888)");
                 }
                 if (h22echo && g22echo && !h152sent)
                 {
@@ -295,14 +318,30 @@ public static class ProbeDuo
                                         h202 = true;
                                         var hc = BaseMessage.Deserialize<MessEnterInstanceConfirm>(pay);
                                         hInst = hc?.InstanceInfo?.Id ?? 0;
+                                        Dump202("host", pay, g70sent);
                                     }
-                                    else g202 = true;
+                                    else
+                                    {
+                                        g202 = true;
+                                        Dump202("guest", pay, g70sent);
+                                    }
                                 }
                                 else if (ic == 0 && ec == MsgCodes.LobbyClientChangeSlot && pay.Length >= 6
                                     && BitConverter.ToInt32(pay, 0) == g.Id && pay[4] == 1 && pay[5] == 0)
                                 { if (isHost) h22echo = true; else g22echo = true; }
                                 else if (ic == 0 && ec == MsgCodes.RoomCreation)
                                 { if (isHost) h150 = true; else g150 = true; }
+                                else if (ic == 0 && ec == MsgCodes.ClientChangeDeck)
+                                {
+                                    var sd = BaseMessage.Deserialize<ClientShortDeck>(pay);
+                                    if (sd != null && sd.Hash == 888)
+                                    {
+                                        // ★ 回声判据：发送者(客机)收到自己的 70 ⇒ 客户端会再发一次（乒乓根因）
+                                        if (isHost) h70lobby = true; else g70self = true;
+                                        // ★ 改写判据：官方 c2s/s2c 除 ClientId 外逐字节相同 ⇒ Country 不许被服务端动
+                                        if (sd.Country != Country.Russia) h70mut = true;
+                                    }
+                                }
                             }
                             else
                             {
@@ -437,6 +476,9 @@ public static class ProbeDuo
 
         Check("lobby: both 202", h202 && g202);
         Check("lobby: 22 echo to both (guest Bravo/0)", h22echo && g22echo);
+        Check("lobby: 70 relay guest->host", h70lobby);
+        Check("lobby: 70 不回声给发送者（>0 = 卡组乒乓源）", !g70self);
+        Check("lobby: 70 元组不被服务端改写（Country/Spec/Hash 原样转达）", !h70mut);
         Check("lobby: 150 to both after Launching", h150 && g150);
         Check("room: 202#1 both seats via match.bin (slot Occupied+ClientId)", hr202 && gr202 && seatsOk);
         Check("room: 202 received per peer (rebuilt instance ok)", h202n >= 1 && g202n >= 1);

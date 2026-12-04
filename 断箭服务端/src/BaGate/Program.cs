@@ -46,6 +46,9 @@ internal sealed class Options
     public bool OfficialFallback = true;
     public int OfficialTimeoutMs = 15000;   // 官方连不上时最多等这么久再兜底（5s 太短：官方 auth 常 6~10s，会误判成维护期、全变本地 Player）
     public string StateDir = "";
+    public bool Capture = false;
+    public int UdpProxyPort = 0;
+    public string UdpTargetFile = "";
 }
 
 internal static class Router
@@ -284,9 +287,13 @@ internal static class Program
                 case "--official-timeout-ms": o.OfficialTimeoutMs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--no-official-fallback": o.OfficialFallback = false; break;
                 case "--state-dir": o.StateDir = args[++i]; break;
+                case "--capture-official": o.Capture = true; break;
+                case "--udp-proxy": o.UdpProxyPort = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--udp-target-file": o.UdpTargetFile = args[++i]; break;
                 case "--selftest-state-map": return StateMapSelfTest();
             }
         }
+        if (o.Capture) o.OfficialFallback = false;
         if (string.IsNullOrEmpty(o.StateDir))
         {
             // 2026-12-01：默认 exe 旁（旧 6 级上溯在浅 release 目录落 D:\ 被拒，auth-map 丢）。
@@ -325,6 +332,12 @@ internal static class Program
             return;
         }
         string hs = req.Headers["X-Handshake"].ToString();
+        if (o.Capture)
+        {
+            bool okCap = await ProxyOfficial(ctx, o, rawPath);
+            if (!okCap) { ctx.Response.StatusCode = 502; Log("CAPTURE official unavailable " + req.Method + " " + rawPath); }
+            return;
+        }
         if (o.OfficialAuth && Router.IsAccountRoute(Router.Normalize(rawPath, o.Prefix)))
         {
             string n = Router.Normalize(rawPath, o.Prefix);
@@ -391,6 +404,8 @@ internal static class Program
                 return false;
             }
             byte[] body = await resp.Content.ReadAsByteArrayAsync();
+            if (o.Capture && o.UdpProxyPort > 0 && code == 200 && rawPath.IndexOf("/lobby/getServer", StringComparison.OrdinalIgnoreCase) >= 0)
+                body = RewriteGetServer(body, o);
             ctx.Response.StatusCode = code;
             string ct = resp.Content.Headers.ContentType?.ToString();
             if (!string.IsNullOrEmpty(ct)) ctx.Response.ContentType = ct;
@@ -410,6 +425,28 @@ internal static class Program
             ctx.Response.StatusCode = 502;
             return true;
         }
+    }
+
+    private static byte[] RewriteGetServer(byte[] body, Options o)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var r = doc.RootElement;
+            string ip = r.TryGetProperty("p", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+            int port = r.TryGetProperty("n", out var nEl) && nEl.ValueKind == JsonValueKind.Number ? nEl.GetInt32() : 0;
+            int inst = r.TryGetProperty("i", out var iEl) && iEl.ValueKind == JsonValueKind.Number ? iEl.GetInt32() : 0;
+            if (string.IsNullOrEmpty(ip) || port <= 0) { Log("CAPTURE getServer shape mismatch: " + Encoding.UTF8.GetString(body)); return body; }
+            if (!string.IsNullOrEmpty(o.UdpTargetFile))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(o.UdpTargetFile)));
+                File.WriteAllText(o.UdpTargetFile, ip + ":" + port.ToString(CultureInfo.InvariantCulture));
+            }
+            Log("CAPTURE official lobby " + ip + ":" + port.ToString(CultureInfo.InvariantCulture) + " -> 127.0.0.1:" + o.UdpProxyPort);
+            return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new Dictionary<string, object>
+            { { "i", inst }, { "n", o.UdpProxyPort }, { "p", "127.0.0.1" }, { "h", 0 } }));
+        }
+        catch (Exception ex) { Log("CAPTURE getServer parse fail: " + ex.Message); return body; }
     }
 
     // 官方 auth 不可用时的本机身份：首次生成并持久化到 state\local-token.txt。
