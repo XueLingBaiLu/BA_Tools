@@ -60,6 +60,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
+from ba_mod_maker.app import diag
 from ba_mod_maker.core.data.dataset import Instance
 from ba_mod_maker.core.edit.asset_changeset import AssetChangeset
 from ba_mod_maker.core.edit.asset_plan_io import write_plan
@@ -110,7 +111,35 @@ class EditSession(QObject):
     # ------------------------------------------------------------------ #
 
     def set_instance(self, instance: Instance | None) -> None:
-        """换数据源：变更集跟着重建（上一个实例的条目没有意义了）。"""
+        """换数据源：变更集跟着重建（上一个实例的条目没有意义了）。
+
+        ## ⛔ 同一个实例又接了一遍时**不许重建变更集**（2026-12-04，用户报"我明明保存了"）
+
+        `Dataset.instance(path_id)` 返回的是**缓存里那同一个 `Instance` 对象**，而
+        `Table.rows` 是被就地改的 —— 于是"再 bind 一次同一个实例"会造出下面这一幕：
+
+            插了 3 行 SquadWeapons      账本 3 处 · 表里 7 行（界面照样画）
+            又 set_instance(同一个实例)  账本 **0** 处 · 表里**还是** 7 行   ← 账本被换了
+            save()                      -> "没有改动，未写盘"
+            重开成品                     -> 那 3 行没了（按"打开时那份字节"原样搬回去）
+
+        症状就是用户看到的：界面上明明改好了、也点过保存（换账本之后那些改动确实存了），
+        但换账本**之前**那几笔静默消失。触发点很容易踩到：左栏树里点到「实例」那个节点
+        （`main_window._on_tree_selection` -> `_activate_instance`）、☰ 菜单里的实例项。
+
+        实测（`_work/probe_ledger_reset.py`）就是上面那三行读数。所以同一个对象再 bind
+        一律**早退**：账本、`_written`（上次写进这个落点的表）、`_last_saved` 全部原样留着。
+        """
+        if instance is not None and instance is self._instance and self._changeset is not None:
+            return
+        if self._changeset is not None and self._changeset.count:
+            # 换的是**另一个**实例（Rows 的 Id 在新库里可能是别的行）：只能重建，
+            # 但这件事必须留痕 —— 否则"我的改动哪去了"永远查不出来。
+            diag.event(
+                f"换数据源丢了 {self._changeset.count} 处未保存的表改动"
+                f"（{self._instance.path_id if self._instance else '?'} -> "
+                f"{instance.path_id if instance else 'None'}）"
+            )
         self._instance = instance
         self._changeset = Changeset(instance) if instance is not None else None
         self._last_saved = None

@@ -387,14 +387,37 @@ def row_label(instance: Instance, table: str, row_id: int) -> str:
     return _label_of_row(instance, table, instance.table(table), row, {})
 
 
+def id_query(text: str) -> tuple[int | None, bool]:
+    """`1008` / `#1008` / `# 1008` -> `(1008, False|True)`；不是 Id 形态 -> `(None, False)`。
+
+    第二个返回值 = **严格按 Id**：带 `#` 前缀时只给 Id 命中的那一行，不做名字子串匹配。
+
+    为什么认 `#`：界面上 Id 一律写成 `#1008`（候选列表、表格角标、面包屑都是这个写法），
+    用户照着打就是这个形态。这条口径只有一份 —— `search_rows`（候选列表）与
+    `lookup_rows`（检索页）共用它，免得两处各写一遍"什么算 Id"。
+    """
+    body = text.strip()
+    strict = body.startswith("#")
+    if strict:
+        body = body[1:].strip()
+    if body.isdigit():
+        return int(body), strict
+    return None, False
+
+
 def search_rows(
     instance: Instance, table: str, needle: str, *, limit: int = SEARCH_LIMIT
 ) -> tuple[NameHit, ...]:
-    """按名字筛这张表的行。**Name 与 HUDName 两个键都认**。
+    """按名字筛这张表的行。**Name 与 HUDName 两个键都认**；打 Id 也认。
 
     为什么两个键都认：数据里 Name 与 HUDName 常常一模一样（BTR-82），
     但也有只有其中一个有值、另一个是空串的行；只认一个就会出现
     "明明库里有这个名字却搜不到"。匹配是**不区分大小写**的子串匹配。
+
+    ❗ **打 Id（`156` / `#156`）也要能筛到那一行**（用户 2026-12-04）：
+    候选列表里每一行右边都写着 `#Id`，照着那个数字打却一条都筛不出来，
+    就只能靠记名字。现在 Id 命中的那条**排在最前**（`column="Id"`），
+    带 `#` 时**只**给这一条（严格按 Id）。口径与检索页共用 `id_query()`。
 
     ❗ **整张表都没有名字列时也要列**（2026-09-30 修）：关联行
     （TransportAvailabilities / SpecializationAvailabilities…）一个 Name/HUDName
@@ -409,11 +432,29 @@ def search_rows(
     # 折同形字（西里尔 А / 拉丁 A 这类）：匹配时折、显示不动 ——
     # 数据里 Weapons.HUDName 用的就是西里尔那个 А，不折的话打拉丁 2A72 一条都搜不到。
     text = match_text(needle.strip())
+    wanted_id, strict_id = id_query(needle)
+    id_hits: list[NameHit] = []
+    if wanted_id is not None:
+        for row in target.rows:
+            if row[id_index] == wanted_id:
+                id_hits.append(
+                    NameHit(
+                        table=table,
+                        row_id=wanted_id,
+                        name=row_label(instance, table, wanted_id),
+                        column="Id",
+                    )
+                )
+                break
+        if strict_id:
+            return tuple(id_hits)
     hits: list[NameHit] = []
     indexes = [(name, target.column_index(name)) for name in name_columns(instance, table)]
     if not indexes:
         memo: dict[tuple[str, int], str] = {}
         for row in target.rows:
+            if id_hits and row[id_index] == wanted_id:
+                continue  # 这一行已经按 Id 命中，别再重复算一条
             label = _label_of_row(instance, table, target, row, memo)
             if text and text not in match_text(label):
                 continue
@@ -422,8 +463,10 @@ def search_rows(
                 break
         if not text:
             hits.sort(key=lambda hit: hit.name.casefold())
-        return tuple(hits)
+        return (*id_hits, *hits)[:limit]
     for row in target.rows:
+        if id_hits and row[id_index] == wanted_id:
+            continue
         chosen: NameHit | None = None
         unreadable: NameHit | None = None
         for name, index in indexes:
@@ -450,7 +493,8 @@ def search_rows(
     # 空前缀 = "把这张表列出来"：按名字排序，方便人挑。
     if not text:
         hits.sort(key=lambda hit: hit.name.casefold())
-    return tuple(hits)
+    # Id 命中的那条**排最前**（`limit` 仍然算总数）：打 `156` 时第一行就是 Weapons#156。
+    return (*id_hits, *hits)[:limit]
 
 
 def reference_summary(instance: Instance, table: str, row_id: int) -> str:
@@ -581,8 +625,9 @@ def lookup_rows(
         return LookupResult(query=query, hits=(), total=0, truncated=False)
 
     names = tuple(tables) if tables is not None else instance.table_names
-    # 纯数字：按 Id 精确命中（口径「搜 18 就要出 Id=18 的那几行」）。
-    wanted_id = int(needle) if needle.isdigit() else None
+    # 纯数字 / `#1008`：按 Id 精确命中（口径「搜 18 就要出 Id=18 的那几行」）。
+    # 带 `#` = **严格按 Id**：只回 Id 命中的行，不掺名字子串（见 `id_query`）。
+    wanted_id, strict_id = id_query(needle)
     #: (像不像, 表序, 行序, 表名, 命中的列, 命中的值, 行 Id)
     found: list[tuple[int, int, int, str, tuple[str, ...], Any, int]] = []
 
@@ -604,7 +649,9 @@ def lookup_rows(
                 matched.append("Id")
                 rank = _RANK_EXACT
                 value = row_id
-            for column, index in indexes:
+            # 带 `#` 且这一行已按 Id 命中：不再扫名字列（严格按 Id）。
+            columns_to_scan = () if (strict_id and matched) else indexes
+            for column, index in columns_to_scan:
                 cell = row[index]
                 if not isinstance(cell, str) or not cell:
                     continue
@@ -715,6 +762,7 @@ __all__ = [
     "NameHit",
     "display_name",
     "fold_confusables",
+    "id_query",
     "match_text",
     "find_row",
     "is_readable_name",
