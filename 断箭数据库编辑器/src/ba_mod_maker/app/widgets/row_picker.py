@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 
 from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.core.data.dataset import Instance
-from ba_mod_maker.core.edit.foreign import name_columns, search_rows
+from ba_mod_maker.core.edit.foreign import id_query, name_columns, search_rows
 
 #: 一次列几条（多了就是一面墙；打字筛剩下的再出来）。
 DEFAULT_LIMIT = 12
@@ -157,14 +157,38 @@ class RowPicker(QWidget):
         return f"🔎 打字筛 {table}（Name 与 HUDName 都认）…"
 
     def _candidates(self, text: str) -> tuple[tuple[int, str], ...]:
-        """第一列的候选（行 Id, 显示文字）。有手工候选就不扫表。"""
+        """第一列的候选（行 Id, 显示文字）。有手工候选就不扫表。
+
+        ❗ **打 Id 也认**（用户 2026-12-04：「所有这种候选栏，能不能都有直接输入ID然后选择？」）：
+        每一行右边都写着 `#Id`，照着那个数字打就该筛到它 —— `#22` / `22` 都认。
+        扫表那条路（`search_rows`）本来就认（Id 命中排最前）；这里补的是**手工候选**
+        （例如"加武器"时只列本单位已经挂着的枪）那一支：那种名单是固定的，
+        不自己比 Id 就永远筛不到。
+        """
         needle = (text or "").strip().casefold()
+        wanted_id, strict_id = id_query(text or "")
         if self._choices is not None:
-            return tuple(
+            if strict_id and wanted_id is not None:
+                # `#22` = **只给 Id 22 那一条**（与扫表那条同一条口径，见 foreign.id_query）
+                return tuple(
+                    (row_id, f"{name}   #{row_id}")
+                    for row_id, name in self._choices
+                    if row_id == wanted_id and row_id != self._exclude
+                )
+            matched = [
                 (row_id, f"{name}   #{row_id}")
                 for row_id, name in self._choices
-                if row_id != self._exclude and (not needle or needle in name.casefold())
-            )
+                if row_id != self._exclude
+                and (
+                    not needle
+                    or needle in name.casefold()
+                    or (wanted_id is not None and row_id == wanted_id)
+                )
+            ]
+            if wanted_id is not None:
+                # Id 命中的那条**排最前**（回车就是它）：与扫表那条路同一条口径
+                matched.sort(key=lambda item: 0 if item[0] == wanted_id else 1)
+            return tuple(matched)
         if not self._table:
             return ()
         hits = search_rows(self._instance, self._table, text or "", limit=400)

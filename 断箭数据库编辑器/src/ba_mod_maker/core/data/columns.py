@@ -75,6 +75,53 @@ class ColumnSpec:
         return "（可留空）" if self.nullable else ""
 
 
+def _infer_column(rows: Sequence[Sequence[Any]], column_index: int) -> tuple[ColumnKind, bool]:
+    """一列的（类型, 能不能空）—— **全库只有这一份推断**。
+
+    "能不能空" = 这一列**数据里**有没有 null：有的列（实测全库只有
+    `Turrets.ParentTurretId`）本来就是可空类型，其余都没有 null。
+    """
+    first_kind: ColumnKind | None = None
+    mixed = False
+    nullable = False
+
+    for row in rows:
+        value = row[column_index] if column_index < len(row) else None
+        if value is None:
+            nullable = True
+            continue
+        kind = _kind_of(value)
+        if first_kind is None:
+            first_kind = kind
+        elif kind != first_kind:
+            mixed = True
+            break
+
+    if first_kind is None:
+        return ColumnKind.UNKNOWN, nullable
+    if mixed:
+        return ColumnKind.TEXT, nullable
+    return first_kind, nullable
+
+
+def column_nullable(rows: Sequence[Sequence[Any]], column_index: int) -> bool:
+    """这一列在**数据里**有没有 null（`_infer_column` 的同一份口径，只关心后半截）。
+
+    ❗ 用途（2026-12-04 用户实机）：`Abilities` 第 54 行的 Id 被清成了 `"Id": null`，
+    游戏 `ReadTablesFromZip` 反序列化当场 `JsonSerializationException`
+    （`Error converting value {null} to type 'System.Int32'`）⇒ **整份库读不出来、军械库空白**。
+
+    根子是**两处判断不一致**：数据表页按"这一列数据里有没有 null"决定空值合法不合法
+    （`infer_column_specs`），而**就地编辑**那条路把 `nullable` 写死成 True
+    ⇒ 在格子编辑框里清空一个整数格，就写出了一个游戏读不了的 null。
+
+    现在两处都读这一条：数据里没有 null 的列（例 `Abilities.Id`）**清空会被拒**；
+    数据里本来就有 null 的列照旧能留空。编辑能力一点没少 ——
+    只是"往这一列写 null"这件数据本身不成立的事被说出来了。
+    """
+    return _infer_column(rows, column_index)[1]
+
+
 def infer_column_specs(
     columns: Sequence[str], rows: Sequence[Sequence[Any]]
 ) -> tuple[ColumnSpec, ...]:
@@ -90,29 +137,7 @@ def infer_column_specs(
     specs: list[ColumnSpec] = []
 
     for column_index, name in enumerate(columns):
-        first_kind: ColumnKind | None = None
-        mixed = False
-        nullable = False
-
-        for row in rows:
-            value = row[column_index] if column_index < len(row) else None
-            if value is None:
-                nullable = True
-                continue
-            kind = _kind_of(value)
-            if first_kind is None:
-                first_kind = kind
-            elif kind != first_kind:
-                mixed = True
-                break
-
-        if first_kind is None:
-            kind = ColumnKind.UNKNOWN
-        elif mixed:
-            kind = ColumnKind.TEXT
-        else:
-            kind = first_kind
-
+        kind, nullable = _infer_column(rows, column_index)
         specs.append(ColumnSpec(name=name, kind=kind, nullable=nullable))
 
     return tuple(specs)

@@ -283,6 +283,10 @@ def parse_cell_text(cell: FieldCell, text: str) -> Any:
     转换规则只有那一份实现：core.data.columns.parse_value。
 
     转换不了时抛 TableError（带 hint），界面直接把 hint 显示在输入框下面。
+
+    ❗ **能留空就让人留空**（2026-12-04 用户口径：「不要限制修改」）：
+    这里一律按"可空"解析（空串 -> None），不做任何拦截；"这一列留空游戏读不了"
+    那件事由**界面提示**负责（数据表页那一格变黄、编辑框黄边），保存不拦。
     """
     spec = ColumnSpec(
         name=cell.column,

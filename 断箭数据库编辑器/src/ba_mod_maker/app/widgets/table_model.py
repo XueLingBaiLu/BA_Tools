@@ -60,6 +60,11 @@ _MUTED_COLOR = QColor(TOKENS.color.text_muted)
 #: 已修改单元格的背景。用暗黄，不抢眼但扫一眼就能看出哪里动过。
 _DIRTY_BRUSH = QBrush(QColor(TOKENS.color.warning_subtle))
 
+#: **可能有问题**的单元格背景（2026-12-04 用户口径：「直接在工具里做个提示，
+#: 比如可能有问题的地方，就变黄提示，但不影响保存」）。
+#: 比"已修改"那层暗黄更亮一档，一眼能分开"我改过的"和"这一格会让游戏读不出来"。
+_RISKY_BRUSH = QBrush(QColor(TOKENS.color.warning))
+
 _EDIT_REVERT = "__revert__"
 
 
@@ -269,6 +274,22 @@ class TableModel(QAbstractTableModel):
             return False
         return self._channel.is_dirty(table.name, row_id, column_name)
 
+    def is_risky(self, source_row: int, column: int) -> bool:
+        """这一格**可能有问题**（只用来标黄提示：不拦编辑、不拦保存、不参与校验判断）。
+
+        口径：这一格是空的，而这一列在**数据里**从来没有 null
+        （`_specs[column].nullable` 为假 —— 那份推断与数据表页的空值判断同源）。
+
+        游戏侧后果（2026-12-04 用户实机）：Newtonsoft 反序列化整张表，
+        `Error converting value {null} to type 'System.Int32'` ⇒ **整份库读不出来**
+        ⇒ 军械库空白。所以这种格子值得让人一眼看见（亮黄），但**照旧随便改**。
+        """
+        if self._table is None or not 0 <= column < len(self._specs):
+            return False
+        if self._specs[column].nullable:
+            return False
+        return self._table.cell(source_row, column) is None
+
     def refresh_dirty(self) -> None:
         """账本变了：把可见区域重画一遍（黄底跟着账本走）。
 
@@ -413,8 +434,15 @@ class TableModel(QAbstractTableModel):
             return raw
 
         # 改过的单元格给一层底色，一眼能看出改动面（**读账本**，不是模型自己记的）
-        if role == Qt.ItemDataRole.BackgroundRole and self.is_dirty(source_row, index.column()):
-            return _DIRTY_BRUSH
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if self.is_dirty(source_row, index.column()):
+                return _DIRTY_BRUSH
+            # ❗ **可能有问题**：这一格是空的，而这一列在数据里从来没有 null
+            #    ⇒ 写进包里游戏反序列化会炸（`Error converting value {null} to type
+            #    'System.Int32'`），整份库读不出来。**只标黄提示** ——
+            #    不拦编辑、不拦保存（用户口径 2026-12-04）。
+            if self.is_risky(source_row, index.column()):
+                return _RISKY_BRUSH
 
         # 数值右对齐，便于竖着比大小。
         # 用 numbers.Number 而不是 (int, float)：后者会把 bool 也算进去。

@@ -44,6 +44,7 @@ from shiboken6 import isValid
 
 from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.app.widgets.detach import hide_roll_effects
+from ba_mod_maker.core.data.columns import column_nullable
 from ba_mod_maker.core.data.dataset import Instance
 from ba_mod_maker.core.edit.cells import FieldCell, parse_cell_text
 from ba_mod_maker.core.edit.dictionary import (
@@ -293,6 +294,8 @@ class InlineEditor(QFrame):
         self._art_query: str | None = None
         #: 资源键那条下拉的候选列表（要自己在它上面收鼠标松开，见 `_build_resource_key`）。
         self._popup_view: QAbstractItemView | None = None
+        #: 这一列能不能留空（None = 还没算过；见 `_column_nullable`）。
+        self._nullable: bool | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -860,6 +863,50 @@ class InlineEditor(QFrame):
     # 值
     # ------------------------------------------------------------------ #
 
+    def _column_nullable(self) -> bool:
+        """这一列能不能留空 —— 判据在 `core/data/columns.py::column_nullable`（数据里有没有 null）。
+
+        只用来**提示**：留空到一列"数据里从来没有 null"的列上，游戏
+        `ReadTablesFromZip` 反序列化会当场 `JsonSerializationException`
+        （`Error converting value {null} to type 'System.Int32'`）⇒ **整份库读不出来**。
+        所以那一格画**黄边**提醒 —— 但**不拦**收工、不拦保存（用户口径 2026-12-04：
+        「直接在工具里做个提示…但不影响保存」）。
+
+        算一次记住（`_nullable`）：`value()` 每敲一键都会被预览调一次，
+        每敲一下重扫一遍整列是白花钱。
+        """
+        if self._nullable is None:
+            instance = self._instance
+            if instance is None or self._cell.ref.table not in instance.table_names:
+                self._nullable = True
+            else:
+                table = instance.table(self._cell.ref.table)
+                try:
+                    index = table.column_index(self._cell.ref.column)
+                except KeyError:
+                    self._nullable = True
+                else:
+                    self._nullable = column_nullable(table.rows, index)
+        return self._nullable
+
+    def _refresh_warning(self) -> None:
+        """这一格现在的字**可能存不住**就画成黄边（只提示，什么都不拦）。"""
+        widget = self._input
+        if widget is None:
+            return
+        risky = False
+        if not self._column_nullable():
+            try:
+                risky = self.value() is None
+            except BaModMakerError:
+                # 解析不了是另一条路（下面那行红字负责说），这里只管"空值"这一种
+                risky = False
+        if bool(widget.property("state") == "warning") == risky:
+            return
+        widget.setProperty("state", "warning" if risky else "")
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
     def value(self) -> Any:
         """当前控件里的值（已按列类型转好）；转不了时抛 BaModMakerError。"""
         control = self._cell.control
@@ -999,7 +1046,11 @@ class InlineEditor(QFrame):
         """值右边那一小段：**只在显示值与原始值不一样时才出现**。
 
         纯数字改数字（68 -> 68）写一行"→ 68"是噪音；枚举 / 掩码 / 外键才有意义。
+
+        ❗ 顺带把"这一格可能存不住"的黄边刷一下（`_refresh_warning`）——
+        这条在每次改字时都会走，正是提示该出现/消失的时机。**只是提示，不拦任何操作。**
         """
+        self._refresh_warning()
         try:
             value = self.value()
         except BaModMakerError:
