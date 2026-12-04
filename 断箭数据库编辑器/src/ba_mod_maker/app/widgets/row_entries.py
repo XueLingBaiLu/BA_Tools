@@ -148,6 +148,8 @@ class EntryRow(QWidget):
         #: None = 还没写过（第一次一定写）。
         self._shown_cell: FieldCell | None = None
         self._shown_dirty = False
+        #: 命中态写没写过（None = 还没写过）。判据与上一条同源：没变就不写。
+        self._shown_hit: bool | None = None
         self.setFixedHeight(ROW_HEIGHT)
         self.setProperty("role", "entry-line")
         self.setProperty("hover", "false")
@@ -339,10 +341,21 @@ class EntryRow(QWidget):
             widget.style().polish(widget)
 
     def set_hit(self, hit: bool) -> None:
-        """检索页用：这一格命中了搜索词就标黄 + 挂「命中」（设计块 10）。"""
-        self.setProperty("hit", "true" if hit else "false")
-        self._value.setProperty("hit", "true" if hit else "false")
-        self._hit.setVisible(bool(hit))
+        """检索页用：这一格命中了搜索词就标黄 + 挂「命中」（设计块 10）。
+
+        ❗ **状态没变就一个字节都不写**（与 `refresh` 同一条口径，见它的说明）：
+        每次写都要对「整行 + 值那一格」各来一次 `unpolish` + `polish`，
+        而 QSS 重算不便宜 —— 实测（`_work/probe_detail_cost.py`）光把这 31 行
+        逐行调一遍 `set_hit` 就要 **5.5 ~ 6.5 ms**，而检索页大多数时候
+        命中的还是原来那几列（重建/复用都会再调一次本方法）。
+        """
+        want = bool(hit)
+        if self._shown_hit is want:
+            return
+        self._shown_hit = want
+        self.setProperty("hit", "true" if want else "false")
+        self._value.setProperty("hit", "true" if want else "false")
+        self._hit.setVisible(want)
         for widget in (self, self._value):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
@@ -556,11 +569,47 @@ class EntryList(QWidget):
         弹药块（app/screens/editor/ammo_block.py）走这里进来 —— 它属于
         "这一行的上下文"，不属于"这一行的列"，所以不进 cells。
         """
+        hit_set = frozenset(hits)
+        # 「重新铺一遍」这件事对**就地编辑**的含义与从前一致：先把开着的浮层收掉。
+        # （`clear()` 里本来就有这一句；复用那条路不经过 clear()，所以提到这里。）
+        self.close_editor()
+        # 同样提到这里的还有**悬停态**：重新铺一遍 = 一行都不亮。
+        # 从前这一步是 `clear()` 顺手做的（行被摘掉，悬停自然没了）；复用不摘行，
+        # 于是必须显式交回去 —— 否则实机那条"好几行同时亮"的老毛病会从这条路回来
+        # （守门用例：test_ui_redesign.py::test_rebuild_takes_the_hover_down_with_it）。
+        self.set_hovered_row(None)
+        # ❗ **形状没变就只刷值，不重建控件**（2026-12-04，治"打字卡"）。
+        #    "形状" = 条数 + 表 + 列序都一样（见 `_shape_matches`）；值 / 行 Id 变了照样复用。
+        #    尺子 `_work/probe_detail_cost.py`，Units 一行 31 列：
+        #        重建 31 行（set_cells 整条）      44.5 ~ 49.0 ms
+        #        复用（refresh + set_hit）          5.5 ~ 14.7 ms
+        #    检索页原来每敲一个字把右栏重建**两次**（≈90ms），两次都是白重建。
+        #    blocks 不参与复用：它们是自定义控件，认不出"还是那一块"就老实重建。
+        if not blocks and not self._blocks and self._shape_matches(cells):
+            for row, cell in zip(self._rows, cells, strict=True):
+                row.refresh(cell, dirty=False)
+                row.set_hit(cell.ref in hit_set)
+            return
         self.clear()
-        self.add_cells(cells, hits=hits)
+        self.add_cells(cells, hits=hit_set)
         for block in blocks:
             self.add_block(block)
         self.add_stretch()
+
+    def _shape_matches(self, cells: Sequence[FieldCell]) -> bool:
+        """这一批 cells 与现在画着的那些行**是不是同一个形状**（条数 + 表 + 列序都对齐）。
+
+        判据只看**形状**，不看值：值 / 行 Id 变了不算形状变 —— 那正是要复用的情形
+        （`EntryRow.refresh` 会把新值、新 ref 一起写进去，控件一个都不新建）。
+        换表 / 换列序 = 形状变了：那种时候老老实实重建（列名与中文名整体不同，
+        没有可复用的对应关系）。
+        """
+        if len(cells) != len(self._rows):
+            return False
+        return all(
+            row.cell.table == cell.table and row.cell.column == cell.column
+            for row, cell in zip(self._rows, cells, strict=True)
+        )
 
     # ------------------------------------------------------------------ #
 

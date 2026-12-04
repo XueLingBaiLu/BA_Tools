@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -92,6 +93,30 @@ def _label(text: str, role: str) -> QLabel:
     label = QLabel(text)
     label.setProperty("role", role)
     return label
+
+
+def _refill_combo(combo: QComboBox, rows: Iterable[tuple[str, object]]) -> None:
+    """把候选整批换成 `rows`（显示文本, itemData）：**一次 `clear()` 重建**，不逐条 `removeItem`。
+
+    ❗ 2026-12-04 实测（用户「红框里打字特别卡」的病灶就是这一步）：
+    逐条 `while combo.count(): combo.removeItem(0)` 在**可编辑 QComboBox** 上是灾难级 ——
+    669 条 **3105 ms**、1481 条 **12715 ms**（≈8.6ms/一条，条数越多越慢）；同一件事：
+
+        combo.clear()                 0.6 ms      <- 本函数用的
+        model().removeRows(0, n)      1.3 ms
+        从尾部删 + setItemText 复用     5.3 ms
+        addItem × 812（空下拉）         3.5 ms
+
+    尺子：`_work/probe_combo_rebuild_variants.py`（真平台，⛔ 离屏量不出来）。
+
+    ❗ 旧注释写着"不用 clear()：会踩 shiboken releaseWrapper 的 NULL 查表" ——
+    那条归因已被 `_非代码/断箭数据库编辑器/docs/交接-2026-10-01-载具飞机编成台.md` §6.1 推翻：
+    崩点确实在 `releaseWrapper` 里，但 `clear()` 只是"第一个撞上坏 wrapper 的地方"，
+    文档原话「**别再顺着那两行查**」。这里按实测改成批量重置。
+    """
+    combo.clear()
+    for text, data in rows:
+        combo.addItem(text, data)
 
 #: 位掩码折叠态：一位都没选时框里写这个（与「空值写（空）」同一套口径）。
 MASK_NONE_TEXT = "（无）"
@@ -595,12 +620,7 @@ class InlineEditor(QFrame):
         self._art_query = needle
         combo.blockSignals(True)
         try:
-            # ❗ 不用 clear()：走模型整表重置会踩 shiboken releaseWrapper 的 NULL 查表
-            #    （实测与证据见 docs/交接-2026-10-01-载具飞机编成台.md §6.7-§6.10）
-            while combo.count():
-                combo.removeItem(0)
-            for key in keys:
-                combo.addItem(key, key)
+            _refill_combo(combo, ((key, key) for key in keys))
             combo.setEditText(needle)
         finally:
             combo.blockSignals(False)
@@ -655,12 +675,9 @@ class InlineEditor(QFrame):
         self._foreign_query = needle
         combo.blockSignals(True)
         try:
-            # ❗ 不用 clear()：走模型整表重置会踩 shiboken releaseWrapper 的 NULL 查表
-            #    （实测与证据见 docs/交接-2026-10-01-载具飞机编成台.md §6.7-§6.10）
-            while combo.count():
-                combo.removeItem(0)
-            for hit in hits:
-                combo.addItem(_choice_text(hit), hit.row_id)
+            # ❗ 批量重建（一次 clear()），**不许逐条 removeItem(0)** ——
+            #    实测那条路在可编辑下拉上 669 条要 3105 ms，见 `_refill_combo` 的说明。
+            _refill_combo(combo, ((_choice_text(hit), hit.row_id) for hit in hits))
             if keep is not None:
                 index = combo.findData(keep)
                 if index >= 0:

@@ -216,7 +216,23 @@ def match_text(text: str) -> str:
 
     逻辑只有一份：`search_rows`（候选列表）、`lookup_rows`（检索页）与界面那一侧
     都走这里 —— 免得三处各写一遍"要不要折、什么时候折"。
+
+    ## 纯 ASCII 走快路（2026-12-04，治"打字卡"）
+
+    `str.translate(dict)` 是**逐字符查字典**：库里的格子 **99.7% 是纯 ASCII**
+    （实测 15988 格里 15942 格），对它们折同形字是**恒等变换**，却要付整份字典的钱。
+    尺子 `_work/probe_match_text.py`（扫一遍检索页那批格子）：
+
+        match_text（translate + casefold）  18.34 ms
+        只 casefold                         0.85 ms
+        isascii -> lower 快路               1.19 ms
+        只 translate（不作匹配）             15.84 ms   <- 86% 花在 translate 上
+
+    纯 ASCII 里 `lower()` 与 `casefold()` 结果**逐字相同**（casefold 的额外折叠
+    只发生在非 ASCII：ß / İ / ŉ 那一类），所以快路不改语义，只是不做无用功。
     """
+    if text.isascii():
+        return text.lower()
     return fold_confusables(text).casefold()
 
 

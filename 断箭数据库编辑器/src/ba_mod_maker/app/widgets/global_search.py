@@ -328,27 +328,44 @@ class GlobalSearch(QWidget):
     # ------------------------------------------------------------------ #
 
     def _populate(self, result: LookupResult) -> None:
-        self._results.clear()
-        for hit in result.hits:
-            item = QTreeWidgetItem(
-                [_table_label(hit.table), f"#{hit.row_id}", hit.name, hit.column_text]
-            )
-            item.setData(0, Qt.ItemDataRole.UserRole, (hit.table, hit.row_id, hit.column))
-            item.setData(0, _HIT_ROLE, hit)
-            # 胶囊那一格：**文本仍是 "A · B"**（用例 / 复制 / 无障碍读的都是它），
-            # 代理只是照这份列表把它画成一排小胶囊 —— 一份数据两种画法。
-            item.setData(3, Qt.ItemDataRole.UserRole, list(hit.columns))
-            item.setToolTip(0, f"{hit.table} #{hit.row_id} · {_table_label(hit.table)}")
-            item.setToolTip(2, hit.name)
-            item.setToolTip(3, f"{hit.column_text} = {_brief(hit.value)}")
-            item.setForeground(1, _ID_BRUSH)
-            item.setForeground(3, _HIT_BRUSH)
-            self._results.addTopLevelItem(item)
+        """把一次检索的结果铺进结果表；右栏跟着换成第一条。
+
+        ## 重建期间**闭麦**（2026-12-04，治"打字卡"）
+
+        `QTreeWidget.clear()` 会把 current 置空 -> 发 `currentItemChanged(None)` ->
+        `_on_current_changed` -> `_clear_detail()` -> 右栏那 31 行控件**摘光**。
+        于是下面那句 `_show_detail` 就成了从零重建（实测 44.5~49.0 ms / 次，
+        尺子 `_work/probe_detail_cost.py`）—— 每敲一个字都白付一遍。
+
+        闭麦之后，右栏手里还留着上一次那一行；新第一条若**列的形状一样**
+        （同一个表的同一条列序，值/行 Id 变了不算），`EntryList.set_cells`
+        走复用那条路（词条实测 6.0 ms）。形状真不一样（换了表）才重建，那一次是应该付的。
+        """
+        self._results.blockSignals(True)
+        try:
+            self._results.clear()
+            for hit in result.hits:
+                item = QTreeWidgetItem(
+                    [_table_label(hit.table), f"#{hit.row_id}", hit.name, hit.column_text]
+                )
+                item.setData(0, Qt.ItemDataRole.UserRole, (hit.table, hit.row_id, hit.column))
+                item.setData(0, _HIT_ROLE, hit)
+                # 胶囊那一格：**文本仍是 "A · B"**（用例 / 复制 / 无障碍读的都是它），
+                # 代理只是照这份列表把它画成一排小胶囊 —— 一份数据两种画法。
+                item.setData(3, Qt.ItemDataRole.UserRole, list(hit.columns))
+                item.setToolTip(0, f"{hit.table} #{hit.row_id} · {_table_label(hit.table)}")
+                item.setToolTip(2, hit.name)
+                item.setToolTip(3, f"{hit.column_text} = {_brief(hit.value)}")
+                item.setForeground(1, _ID_BRUSH)
+                item.setForeground(3, _HIT_BRUSH)
+                self._results.addTopLevelItem(item)
+            if result.count:
+                # 先选中第一条：右栏立刻就是它（Enter 仍然是"打开它"）。
+                self._results.setCurrentItem(self._results.topLevelItem(0))
+        finally:
+            self._results.blockSignals(False)
+        # 闭麦期间那个信号不会来，所以右栏由这里显式摆一次（只有这一个出口）。
         if result.count:
-            # 先选中第一条：右栏立刻就是它（Enter 仍然是"打开它"）。
-            self._results.setCurrentItem(self._results.topLevelItem(0))
-            # ❗ 上面那句会发 currentItemChanged -> _on_current_changed；这里再显式来一次，
-            #    因为"从没选中到选中第一条"时信号在少数路径上不发（Qt 只在**变了**才发）。
             self._show_detail(result.hits[0])
         else:
             self._clear_detail()
