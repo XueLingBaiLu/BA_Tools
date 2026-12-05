@@ -43,7 +43,7 @@ from PySide6.QtGui import QPixmap, QTransform
 
 from ba_mod_maker.core.assets import find_game_root
 from ba_mod_maker.core.assets.families import family as family_of
-from ba_mod_maker.core.assets.families import family_mirrors, sanitize
+from ba_mod_maker.core.assets.families import family_mirrors, family_siblings, sanitize
 from ba_mod_maker.core.assets.resolver import IconResolver
 
 #: 环境变量覆盖，方便把缓存放到别处（CI / 多份数据源）。
@@ -497,6 +497,20 @@ class IconCache(QObject):
         if self._resolver is not None and self._resolver.available:
             path = cache_file(self._runtime / family, key)  # 没有就是 None
             if cache_key not in self._disk_hits and path is not None:
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    self._disk_hits.add(cache_key)
+                    return pixmap
+            # ❗ **同一批素材的兄弟族解过这张就直接用**（用户 2026-12-04：
+            #    「这个选项图标键……确认后，它没有立即在数据库编辑器上显示，这和其它图标不一致」）。
+            #    实测：`INF_SPG9` 第一次按 option_pictures 解要 **1870 ms**（重新解一遍同一张图），
+            #    而 weapon_icons 那一份早就在盘上了（同一批素材，实测 472 个键全预取过）——
+            #    地址键相同就是同一张图：翻不翻由 `family_mirrors` 在画的时候按族决定，
+            #    与缓存里的字节无关（见 core/assets/families.py::family_siblings）。
+            for sibling in family_siblings(family)[1:]:
+                path = cache_file(self._runtime / sibling, key)
+                if path is None:
+                    continue
                 pixmap = QPixmap(str(path))
                 if not pixmap.isNull():
                     self._disk_hits.add(cache_key)

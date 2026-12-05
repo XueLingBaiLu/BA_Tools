@@ -410,6 +410,24 @@ def family_of_column(table: str, column: str) -> str | None:
     return None
 
 
+def family_siblings(name: str) -> tuple[str, ...]:
+    """**同一批素材**里还有哪些族 —— 第一项永远是它自己。
+
+    现在只有一组真跨族：`weapon_icons` ↔ `option_pictures`（`Weapons.HUDIcon` 与
+    `Options.OptionPicture` 是同一批素材，见 `ART_KEY_BATCHES`）。另外两组的两个列
+    都归到同一个族（缩略图覆盖 / 立绘覆盖直接借单位那两族的族名），所以没有兄弟。
+
+    用途：图标缓存取图时可以直接复用**兄弟族已经解好**的那一张 —— 地址键相同的图
+    就是同一张（翻不翻由 `family_mirrors` 在画的时候决定，与缓存里的字节无关）。
+    """
+    for _batch, columns in ART_KEY_BATCHES:
+        members = {family_of_column(table, column) for table, column in columns}
+        members.discard(None)
+        if name in members:
+            return (name, *(other for other in sorted(members) if other != name))
+    return (name,)
+
+
 #: `Options.OptionPicture` 里**不翻**的那些键的前缀 —— **按资产判，不是按族判**。
 #:
 #: 为什么要它：同一族里两条实测方向相反（出处与正控见 FAMILIES 里 option_pictures 那段）——
