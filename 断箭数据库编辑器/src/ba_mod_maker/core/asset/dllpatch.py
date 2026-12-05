@@ -654,6 +654,25 @@ class PatchState(StrEnum):
             PatchState.MISSING: "找不到 GameAssembly.dll",
         }[self]
 
+    @property
+    def display_label(self) -> str:
+        """**状态那一行**给人看的值 —— 只有「已打补丁 / 未打补丁」两档（缺文件另说）。
+
+        用户 2026-12-06（补丁对话框截图）：
+        > 「补丁状态只显示未打补丁和已打补丁，不要显示什么被改动过，因为游戏会更新版本，
+        >  更新版本后 GameAssembly.dll 基本都会被改动，导致未打补丁状态会显示成被改动的状态」
+
+        所以 `MODIFIED` / `NO_BACKUP` 在**这一行**里一律说「未打补丁」：
+        游戏一更新 DLL 就换了一份，"被改过"是常态、说它等于天天报假警。
+        `PatchState.label` 那三种细分说法只留给**报错 / 诊断**（那里必须分清到底怎么回事：
+        例如 restore 失败时要说清楚是"没备份"还是"被别的工具改过"）。
+        """
+        if self is PatchState.PATCHED:
+            return "已打补丁"
+        if self is PatchState.MISSING:
+            return "找不到 GameAssembly.dll"
+        return "未打补丁"
+
 
 @dataclass(slots=True)
 class PatchStatus:
@@ -708,7 +727,9 @@ class PatchStatus:
         lines = [
             f"游戏目录 : {self.game_root}",
             f"DLL : {DLL_NAME} {self.dll_size:,} B · sha256 {self.dll_sha256[:16]}…",
-            f"补丁状态 : {self.state.label}",
+            # 状态行**只给两档**（已打补丁 / 未打补丁）：游戏更新会换掉 DLL，
+            # 「被改过」那种说法天天误报 —— 见 PatchState.display_label 的说明。
+            f"补丁状态 : {self.state.display_label}",
             f"认出来的版本 : {version_text}",
             f"{PACKAGE_NAME} : {'有' if self.db_zip_present else '无'}",
         ]

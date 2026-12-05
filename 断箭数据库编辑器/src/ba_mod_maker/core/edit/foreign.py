@@ -339,14 +339,28 @@ def _label_of_row(
 ) -> str:
     """没有名字列的行：拿它登记的**外键**拼一句能读的话。
 
-    例：`SpecializationAvailabilities#773` = `专精 机械化步兵 · 单位 BTR-80`。
+    例：`SpecializationAvailabilities#773` = `Scouts · 专精 机械化步兵`。
     被指向那一行自己也没名字时（SA 指 SA 这种）**不往里堆「表 #Id」** ——
     宁可退回「表 #Id」，也不要拼出一串天书。
+
+    ❗ **单位排最前、而且不加「单位」前缀**（用户 2026-12-06 截图报的）：
+    > 「这里，候选框显示的不是单位本身，而是专精之类的，改一下」
+    关联行（SA / TransportAvailabilities / UnitArmors…）里用户真正在挑的是**那个单位**；
+    若按表里的列序拼，`SpecializationAvailabilities` 的 `SpecializationId` 排在 `UnitId` 前面，
+    候选列表就全是「专精 USMC · 单位 MV-22B Osprey」—— 要挑的单位被压到后半截。
+    现在：**指向 Units 的那一列先写、且只写名字**，其余列照旧带短前缀跟在后面
+    ⇒「MV-22B Osprey · 专精 USMC」。专精没丢（同名单位靠它区分），只是不再抢第一个字。
     """
     id_index = _id_index(target)
     parts: list[str] = []
     index_of = target.column_index
-    for column in target.columns:
+    # 指向 Units 的列优先（次级键 = 原列序，其余部分的先后不变）。
+    ordered = sorted(
+        enumerate(target.columns),
+        key=lambda item: (0 if FOREIGN_TABLE.get(item[1]) == "Units" else 1, item[0]),
+    )
+    unit_done = False
+    for _position, column in ordered:
         ref = FOREIGN_TABLE.get(column)
         # ReplaceUnitId 指向的是“另一个单位”，不是这一行的组成部分（见 refs.NOT_FOREIGN）。
         if not ref or ref == table or column == "ReplaceUnitId":
@@ -360,8 +374,12 @@ def _label_of_row(
             memo[(ref, value)] = name
         if not name or name.startswith("（") or name == f"{ref} #{value}":
             continue
-        prefix = _short_column_cn(table, column)
-        parts.append(f"{prefix} {name}" if prefix else name)
+        if ref == "Units" and not unit_done:
+            unit_done = True
+            parts.append(name)  # 单位**只写名字**，不加前缀
+        else:
+            prefix = _short_column_cn(table, column)
+            parts.append(f"{prefix} {name}" if prefix else name)
         if len(parts) >= LABEL_MAX_FOREIGN:
             break
     return " · ".join(parts) if parts else f"{table} #{row[id_index]}"
@@ -447,14 +465,52 @@ def search_rows(
                     )
                 )
                 break
+        # ② **这一行指着的那个单位**的 Id 也算命中（用户 2026-12-06）：
+        #    > 「这个单位的ID是60，我输入60，在候选框里没有这个单位」
+        #    「乘客侧」那种候选列的是**关联行**（`SpecializationAvailabilities`），
+        #    用户脑子里记的是**单位**的 Id（`Units.Id`）—— 行的 Id 是 SA 自己的（例：#1233），
+        #    和单位的 60 毫无关系，所以打 60 一条都出不来（实测 8 条全是名字里含 "60" 的单位：
+        #    M60A1 / KA-60 / Tu-160…，真正那条 `Motopekhota · 专精 Motorized Infantry` 不在里面）。
+        #    ⇒ 行里任何**指向 Units 的外键**等于这个 Id，就当成 Id 命中（排在行自己的 Id 之后）。
+        unit_columns = [
+            (column, target.column_index(column))
+            for column in target.columns
+            if FOREIGN_TABLE.get(column) == "Units" and column != "ReplaceUnitId"
+        ]
+        if unit_columns:
+            taken = {hit.row_id for hit in id_hits}
+            for row in target.rows:
+                row_id = row[id_index]
+                if row_id in taken:
+                    continue
+                for column, index in unit_columns:
+                    value = row[index]
+                    if (
+                        isinstance(value, int)
+                        and not isinstance(value, bool)
+                        and value == wanted_id
+                    ):
+                        id_hits.append(
+                            NameHit(
+                                table=table,
+                                row_id=row_id,
+                                name=row_label(instance, table, row_id),
+                                column=column,
+                            )
+                        )
+                        taken.add(row_id)
+                        break
         if strict_id:
             return tuple(id_hits)
+        hit_ids = {hit.row_id for hit in id_hits}
+    else:
+        hit_ids = set()
     hits: list[NameHit] = []
     indexes = [(name, target.column_index(name)) for name in name_columns(instance, table)]
     if not indexes:
         memo: dict[tuple[str, int], str] = {}
         for row in target.rows:
-            if id_hits and row[id_index] == wanted_id:
+            if row[id_index] in hit_ids:
                 continue  # 这一行已经按 Id 命中，别再重复算一条
             label = _label_of_row(instance, table, target, row, memo)
             if text and text not in match_text(label):
@@ -466,7 +522,7 @@ def search_rows(
             hits.sort(key=lambda hit: hit.name.casefold())
         return (*id_hits, *hits)[:limit]
     for row in target.rows:
-        if id_hits and row[id_index] == wanted_id:
+        if row[id_index] in hit_ids:
             continue
         chosen: NameHit | None = None
         unreadable: NameHit | None = None
