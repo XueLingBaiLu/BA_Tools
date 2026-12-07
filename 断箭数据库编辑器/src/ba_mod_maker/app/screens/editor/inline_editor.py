@@ -73,11 +73,17 @@ FOREIGN_CHOICES = 4000
 #: 扫太早会把动画打断，太晚用户已经看见黑框了。
 ROLL_EFFECT_SWEEP_MS = 300
 
-#: 候选显示文本 = 名字 + 两个空格 + `#Id`（与关系树「表名 #Id」同一口径）。
-#: ❗ 为什么要带 Id：实测那 5 门武器的 HUDName **一模一样**（都是「2А72 30mm」），
-#:    只显示名字的话人在下拉里根本分不出 T1 / T2 / T3 / Gadyuka —— 挑哪一条全靠猜。
+#: 候选显示文本 = **HUDName · Name** + 两个空格 + `#Id`（与关系树「表名 #Id」同一口径）。
+#: ❗ 为什么要带 Id：从前那几个可区分的名字全挤在一行，实测那 5 门武器的 HUDName **一模一样**
+#:    （都是「2А72 30mm」），只显示 HUDName 的话人在下拉里根本分不出 T1 / T2 / T3 / Gadyuka。
+#: ❗ 为什么**两个名字都显示**（用户 2026-12-06）：「在候选框里，既要显示HUDName，也要显示Name
+#:    （即内部名称）」—— 实测 Weapons 816 行全部 HUDName ≠ Name，HUDName 重名 181 组、最多 12 条；
+#:    副名就取 `NameHit.extra`（`foreign._two_names` 给的另一个名字；没有就只显示主名）。
 #:    只改**下拉里**的显示：`itemData` 仍是行 Id，单元格里那一行显示的名字也不动。
 def _choice_text(hit) -> str:
+    extra = getattr(hit, "extra", "") or ""
+    if extra:
+        return f"{hit.name} · {extra}  #{hit.row_id}"
     return f"{hit.name}  #{hit.row_id}"
 
 
@@ -86,8 +92,23 @@ _CHOICE_ID = re.compile(r"\s+#\d+$")
 
 
 def _choice_name(text: str) -> str:
-    """候选显示文本 -> 名字那一半（摘掉结尾的 `#Id`）。"""
+    """候选显示文本 -> 名字那一半（摘掉结尾的 `#Id`）。
+
+    ❗ 2026-12-06 起这一半可能是**两个名字**（`HUDName · Name`）—— 见 `_choice_text`。
+    """
     return _CHOICE_ID.sub("", text)
+
+
+def _choice_primary(text: str) -> str:
+    """候选显示文本 -> **框里**该显示的那一个名字（主名）。
+
+    候选行要显示 HUDName 与 Name 两个（用户 2026-12-06：「在候选框里，既要显示HUDName，
+    也要显示Name」），但**框里**仍然只写名字 —— 与单元格里那一行显示的值一字不差
+    （用户 2026-10-01：「这个 ID 显示，不应该在编辑栏里显示」；
+    `test_the_edit_box_shows_the_name_and_the_id_stays_at_the_row_right` 盯着这条）。
+    所以：摘掉 `#Id`，再摘掉 ` · 副名`。名字里真出现「 · 」的概率极低（实测库里没有）。
+    """
+    return _choice_name(text).split(" · ", 1)[0]
 
 
 def _label(text: str, role: str) -> QLabel:
@@ -577,7 +598,7 @@ class InlineEditor(QFrame):
             return
         combo.blockSignals(True)
         try:
-            line.setText(_choice_name(combo.itemText(position)))
+            line.setText(_choice_primary(combo.itemText(position)))
         finally:
             combo.blockSignals(False)
 
@@ -1010,16 +1031,24 @@ class InlineEditor(QFrame):
         #     （`_show_foreign_name`）。用户另打了别的名字时，这个索引要么是 -1、要么名字对不上，
         #     所以这一条不会替他挑一条 —— "不猜"那条纪律不动。
         position = combo.currentIndex()
-        if 0 <= position < combo.count() and typed == _choice_name(combo.itemText(position)):
-            return int(combo.itemData(position))
+        if 0 <= position < combo.count():
+            item = combo.itemText(position)
+            if typed in (_choice_name(item), _choice_primary(item)):
+                return int(combo.itemData(position))
 
-        # ② 候选的**名字那一半**与打的字相等（`2A72 30mm` vs 项文本 `2А72 30mm  #2`）。
+        # ② 候选的**名字那一半**与打的字相等（`2A72 30mm` vs 项文本
+        #    `2А72 30mm · Autocannon…  #2`）。
         #    同形字折叠在这里起作用：拉丁 `2A72 30mm` 与西里尔 `2А72 30mm` 折完一样。
+        #    ❗ 两个名字都算"名字那一半"：主名（HUDName）或整串（HUDName · Name）都认。
         folded = fold_confusables(typed).casefold()
         matched = [
             position
             for position in range(combo.count())
-            if fold_confusables(_choice_name(combo.itemText(position))).casefold() == folded
+            if folded
+            in {
+                fold_confusables(_choice_name(combo.itemText(position))).casefold(),
+                fold_confusables(_choice_primary(combo.itemText(position))).casefold(),
+            }
         ]
         if len(matched) == 1:
             return int(combo.itemData(matched[0]))

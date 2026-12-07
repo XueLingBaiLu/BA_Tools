@@ -69,6 +69,52 @@ FALLBACK_NAME_COLUMNS: tuple[str, ...] = ("HUDName", "UIName", "Name")
 #: 搜索一次最多返回多少行（界面是下拉，给多了反而难选）。
 SEARCH_LIMIT = 40
 
+#: 候选框里**一起显示**的两列名字（用户 2026-12-06）：
+#: 「在候选框里，既要显示HUDName，也要显示Name（即内部名称）」。
+#:
+#: 实测（实例 54821，`_work/probe_two_names.py`）：
+#: - `Weapons` 816 行 **全部** HUDName ≠ Name —— 而 HUDName 重名的有 **181 组、最多一组 12 条**
+#:   （`2А72 30mm` 5 条、`M121` 5 条、`M27 IAR` 2 条）⇒ 从前只显示 HUDName 时，那几条候选
+#:   在框里**长得一模一样**，只能靠 `#Id` 认；
+#: - `Units` 550 行里 186 行不同、48 组 HUDName 重名（`Troopers` / `Humvee` / `Stinger team`…）；
+#: - `Ammunitions` 642 行里 641 行不同。
+CANDIDATE_NAME_COLUMNS: tuple[str, str] = ("HUDName", "Name")
+
+
+def _two_names(target: Table, row: list) -> tuple[str, str]:
+    """一行在候选框里显示的两个名字：`(主名, 副名)`；没有副名时第二项是空串。
+
+    主名 = `HUDName`（游戏里显示的那个）；它空着 / 读不出来时退到 `Name`。
+    副名 = 另一个（与主名相同就丢掉 —— 不重复显示同一个词）。
+    两个都没有（关联行）时返回 `("", "")`，调用方退回 `row_label` 的拼法。
+    """
+    values: dict[str, str] = {}
+    for column in CANDIDATE_NAME_COLUMNS:
+        try:
+            value = row[target.column_index(column)]
+        except KeyError:
+            continue
+        if isinstance(value, str) and value.strip():
+            values[column] = value.strip()
+    primary = values.get(CANDIDATE_NAME_COLUMNS[0]) or values.get(CANDIDATE_NAME_COLUMNS[1]) or ""
+    if not primary:
+        return ("", "")
+    for column in CANDIDATE_NAME_COLUMNS:
+        other = values.get(column, "")
+        if other and match_text(other) != match_text(primary):
+            return (primary, other)
+    return (primary, "")
+
+
+def candidate_names(instance: Instance, table: str, row_id: int) -> tuple[str, str]:
+    """按 (表, 行 Id) 取候选框要显示的两个名字（口径见 `_two_names`）。"""
+    if table not in instance.table_names:
+        return ("", "")
+    row = find_row(instance, table, row_id)
+    if row is None:
+        return ("", "")
+    return _two_names(instance.table(table), row)
+
 
 @dataclass(frozen=True, slots=True)
 class NameHit:
@@ -79,6 +125,9 @@ class NameHit:
     name: str
     #: 命中的是哪一列（HUDName / UIName / Name）。
     column: str
+    #: 副名（另一个名字：`name` 是 HUDName 时它通常就是 `Name`）。用户 2026-12-06：
+    #: 候选框里两个都要显示 —— 同 HUDName 的行（`2А72 30mm` 5 条）靠它区分。空串 = 没有副名。
+    extra: str = ""
 
 
 def _id_index(table: Table) -> int:
@@ -456,12 +505,14 @@ def search_rows(
     if wanted_id is not None:
         for row in target.rows:
             if row[id_index] == wanted_id:
+                primary, extra = _two_names(target, row)
                 id_hits.append(
                     NameHit(
                         table=table,
                         row_id=wanted_id,
-                        name=row_label(instance, table, wanted_id),
+                        name=primary or row_label(instance, table, wanted_id),
                         column="Id",
+                        extra=extra,
                     )
                 )
                 break
@@ -490,12 +541,14 @@ def search_rows(
                         and not isinstance(value, bool)
                         and value == wanted_id
                     ):
+                        primary, extra = _two_names(target, row)
                         id_hits.append(
                             NameHit(
                                 table=table,
                                 row_id=row_id,
-                                name=row_label(instance, table, row_id),
+                                name=primary or row_label(instance, table, row_id),
                                 column=column,
+                                extra=extra,
                             )
                         )
                         taken.add(row_id)
@@ -532,11 +585,15 @@ def search_rows(
                 continue
             if text and text not in match_text(value):
                 continue
+            # 显示用**主名 + 副名**（HUDName 与 Name 一起给，用户 2026-12-06）：
+            # 命中可能是 Name 也可能是 HUDName，但候选框里统一主名打头、另一个跟在后面。
+            primary, extra = _two_names(target, row)
             hit = NameHit(
                 table=table,
                 row_id=row[id_index],
-                name=value.strip(),
+                name=primary or value.strip(),
                 column=name,
+                extra=extra,
             )
             if is_readable_name(value):
                 chosen = hit

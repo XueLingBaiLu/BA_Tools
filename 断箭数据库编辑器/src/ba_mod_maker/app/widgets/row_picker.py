@@ -44,7 +44,13 @@ from PySide6.QtWidgets import (
 
 from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.core.data.dataset import Instance
-from ba_mod_maker.core.edit.foreign import id_query, name_columns, search_rows
+from ba_mod_maker.core.edit.foreign import (
+    candidate_names,
+    id_query,
+    match_text,
+    name_columns,
+    search_rows,
+)
 
 #: 一次列几条（多了就是一面墙；打字筛剩下的再出来）。
 DEFAULT_LIMIT = 12
@@ -171,12 +177,12 @@ class RowPicker(QWidget):
             if strict_id and wanted_id is not None:
                 # `#22` = **只给 Id 22 那一条**（与扫表那条同一条口径，见 foreign.id_query）
                 return tuple(
-                    (row_id, f"{name}   #{row_id}")
+                    (row_id, self._row_text(row_id, name))
                     for row_id, name in self._choices
                     if row_id == wanted_id and row_id != self._exclude
                 )
             matched = [
-                (row_id, f"{name}   #{row_id}")
+                (row_id, self._row_text(row_id, name))
                 for row_id, name in self._choices
                 if row_id != self._exclude
                 and (
@@ -193,17 +199,42 @@ class RowPicker(QWidget):
             return ()
         hits = search_rows(self._instance, self._table, text or "", limit=400)
         return tuple(
-            (hit.row_id, f"{hit.name}   #{hit.row_id}")
+            (hit.row_id, self._row_text(hit.row_id, hit.name, hit.extra))
             for hit in hits
             if hit.row_id != self._exclude
         )
+
+    def _row_text(self, row_id: int, name: str, extra: str = "", table: str = "") -> str:
+        """候选那一行显示什么：**HUDName · Name** + `#Id`（用户 2026-12-06）。
+
+        > 「在候选框里，既要显示HUDName，也要显示Name（即内部名称）」
+        实测 Weapons 816 行**全部** HUDName ≠ Name，HUDName 重名 181 组、最多 12 条 ——
+        只显示主名时那几条候选长得一模一样。手工候选（`choices=`）那条路只给了一个名字，
+        副名按 (表, 行 Id) 现查（`foreign.candidate_names`，与扫表那条同一个口径）；
+        查不到 / 本来就只有一个名字就只显示主名。
+        """
+        source = table or self._table
+        primary = ""
+        if source:
+            primary, found = candidate_names(self._instance, source, row_id)
+            extra = extra or found
+        # 手工名单只给了一个名字 —— 那个名字可能是 HUDName，也可能是 Name
+        # （实测把 Name 塞进 `choices` 时会出现 `Name · Name`）。这里按「谁是谁」摆正。
+        if extra and primary and match_text(extra) == match_text(name):
+            name, extra = primary, name
+        if extra and match_text(extra) != match_text(name):
+            return f"{name} · {extra}   #{row_id}"
+        return f"{name}   #{row_id}"
 
     def _second_candidates(self, text: str) -> tuple[tuple[int, str], ...]:
         """第二列的候选（弹种）。"""
         if not self._second_table:
             return ()
         hits = search_rows(self._instance, self._second_table, text or "", limit=400)
-        return tuple((hit.row_id, f"{hit.name}   #{hit.row_id}") for hit in hits)
+        return tuple(
+            (hit.row_id, self._row_text(hit.row_id, hit.name, hit.extra, table=self._second_table))
+            for hit in hits
+        )
 
     def _refill(self, text: str) -> None:
         candidates = self._candidates(text)

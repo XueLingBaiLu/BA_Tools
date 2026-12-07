@@ -722,9 +722,18 @@ class OptionChoiceRow:
     is_current: bool
     #: 选了它就**换成另一个单位**（Options.ReplaceUnitId）—— 改型，不是换装备。
     replaces_unit_id: int = 0
+    #: 内部名（`Options.Name`，例如 `MainTurret Stryker RV M2`）—— 与 `label` 不同时才给。
+    #: 用户 2026-12-06：「在候选框里，既要显示HUDName，也要显示Name（即内部名称）」；
+    #: 选项那排下拉是最后补的一处（实测 52085 上 14 条候选 **14 条** label 里都不含 Name）。
+    internal_name: str = ""
     #: 选项图片（Options.OptionPicture，实测是 Weapons/Icons 下那张，与武器图标同一批素材）。
     #: 游戏的自定义选项那一排就画它。空 = 这一条没有图。
     icon: str = ""
+
+    @property
+    def display_label(self) -> str:
+        """候选下拉里那一行：`显示名 · 内部名`（没有内部名就只写显示名）。"""
+        return f"{self.label} · {self.internal_name}" if self.internal_name else self.label
 
 
 @dataclass(frozen=True, slots=True)
@@ -3500,17 +3509,25 @@ def _choices_of(
     data: CardData, modification_id: int, current_id: int
 ) -> tuple[OptionChoiceRow, ...]:
     rows = data.t(_T_OPTIONS)
-    return tuple(
-        OptionChoiceRow(
-            option_id=rows.i(option, "Id"),
-            label=_option_label(data, rows.i(option, "Id")),
-            cost=rows.i(option, "Cost"),
-            is_current=rows.i(option, "Id") == current_id,
-            replaces_unit_id=rows.i(option, "ReplaceUnitId"),
-            icon=rows.s(option, "OptionPicture"),
+    out: list[OptionChoiceRow] = []
+    for option in data.options_of(modification_id):
+        option_id = rows.i(option, "Id")
+        label = _option_label(data, option_id)
+        internal = rows.s(option, "Name").strip()
+        out.append(
+            OptionChoiceRow(
+                option_id=option_id,
+                label=label,
+                cost=rows.i(option, "Cost"),
+                is_current=option_id == current_id,
+                replaces_unit_id=rows.i(option, "ReplaceUnitId"),
+                # 内部名与显示名一样时**不重复写**（`_option_label` 常常已经退到 Name）：
+                # 选项下拉那一行是 `显示名 · 内部名`，同一个词出现两遍只是噪音。
+                internal_name="" if internal.casefold() == label.casefold() else internal,
+                icon=rows.s(option, "OptionPicture"),
+            )
         )
-        for option in data.options_of(modification_id)
-    )
+    return tuple(out)
 
 
 def _group_of(

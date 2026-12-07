@@ -2218,7 +2218,8 @@ class UnitCardPanel(QFrame):
             combo = _CardComboBox()
             for choice in group.choices:
                 suffix = f"  +{choice.cost}" if choice.cost else ""
-                combo.addItem(f"{choice.label}{suffix}", choice.option_id)
+                # 两个名字都给（用户 2026-12-06）：`M2重机枪 · MainTurret Stryker RV M2`
+                combo.addItem(f"{choice.display_label}{suffix}", choice.option_id)
                 self.queue_combo_icon(combo, combo.count() - 1, choice.icon)
                 if choice.is_current:
                     combo.setCurrentIndex(combo.count() - 1)
