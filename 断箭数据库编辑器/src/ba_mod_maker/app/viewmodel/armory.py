@@ -6,10 +6,16 @@
 设计依据见 docs/adr/0002-主屏-军械库视图.md。三条核心规则：
 
 1. **类别行 = Units.CategoryType 0..6**，行序即枚举序；
-2. **卡片集 = 该专精在 SpecializationAvailabilities 里直挂的单位**，
-   再排除 DisplayInArmory != true 与 IsUnitModification == true；
+2. **卡片集 = 该专精能带上场的单位**：`SpecializationAvailabilities` 里直挂的那些
+   ＋ **作为运输载具被这个专精用到的那些**（`TransportAvailabilities.UnitId` 是载具，
+   它的 `SpecializationAvailabilityId` 指回一条 SA ⇒ 那条 SA 的专精就是这个载具服务的专精）。
+   再排除 DisplayInArmory != true 与 IsUnitModification == true。
+   ⭐ 用户 2026-12-06（军械库截图）：「像是 BTR-82A 这样的载具，是摩托化步兵的运输载具，
+   不应该被编入「未编入任何专精」」—— 实测 BTR-82A：直挂 SA **0 行**、
+   作为载具 **7 行**（全在专精 9「Motorized Infantry」下）。从前只认第 1 类，
+   于是这些运输载具（实例 54821 里 **54 个**只在 TA 里的单位）全被算成"没编入专精"。
 3. **成本徽章 = 右卡那张卡的成本**（`unit_card.card_cost`：OriginalCost + Σ 缺省选项 Cost），
-   可用数上限 = MaxAvailabilityXp0。
+   可用数上限 = MaxAvailabilityXp0（运输载具没有自己的上限 ⇒ 记 0）。
 
 > ❗ 第 3 条 2026-10 改过：以前直接取 `Units.Cost` 原始列，于是 Su-57 左墙写 225、
 > 右卡写 335（换过挂架 415）—— 用户报的"左右两边不一致，以右边为准"就是这个。
@@ -400,6 +406,56 @@ def _spec_unit_index(
     return index
 
 
+def _avail_spec_by_id(instance: Instance) -> dict[int, int]:
+    """`SpecializationAvailabilities.Id` -> 它的 `SpecializationId`（运输那条链要这一跳）。"""
+    table = instance.table(_T_SPEC_AVAIL)
+    ids = _column(table, "Id")
+    specs = _column(table, "SpecializationId")
+    return {_int(ids[i]): _int(specs[i]) for i in range(table.row_count)}
+
+
+def _carrier_spec_index(instance: Instance) -> dict[int, dict[int, tuple[int, int]]]:
+    """**运输载具** unit_id -> {spec_id: (排序位, 0)}。
+
+    为什么需要它（用户 2026-12-06，军械库截图）：
+    > 「像是 BTR-82A 这样的载具，是摩托化步兵的运输载具，不应该被编入「未编入任何专精」」
+
+    `TransportAvailabilities` 一行 = (乘客侧 SA, 载具 `UnitId`)——载具自己**不在**
+    `SpecializationAvailabilities` 里（实测 BTR-82A：直挂 0 行、作为载具 7 行，全在专精 9）。
+    它服务的专精要看那条 SA 的 `SpecializationId`。运输载具没有自己的"可用数上限"，
+    那一格记 0（`ArmoryCard.availability` 只对直挂单位有值）。
+    排序位 = SA 行数 + TA 行序 ⇒ 同一个专精里载具排在直挂单位**后面**。
+    """
+    avail_spec = _avail_spec_by_id(instance)
+    base = instance.table(_T_SPEC_AVAIL).row_count
+    table = instance.table(_T_TRANSPORT_AVAIL)
+    links = _column(table, "SpecializationAvailabilityId")
+    carriers = _column(table, "UnitId")
+    out: dict[int, dict[int, tuple[int, int]]] = {}
+    for position in range(table.row_count):
+        carrier = _int(carriers[position])
+        spec = avail_spec.get(_int(links[position]))
+        if carrier <= 0 or spec is None:
+            continue
+        out.setdefault(carrier, {}).setdefault(spec, (base + position, 0))
+    return out
+
+
+def _spec_units(instance: Instance) -> tuple[dict[int, dict[int, tuple[int, int]]], set[int]]:
+    """**唯一一份**口径：`(spec -> {unit: (排序位, 上限)}, 已编入任何专精的 unit 集合)`。
+
+    两种来源在这里合一次（界面 / 计数 / 标题都读它，别再各写一份）：
+    1. 直挂 —— `SpecializationAvailabilities`；
+    2. 运输载具 —— `_carrier_spec_index`（详见那个函数的说明）。
+    """
+    index = _spec_unit_index(_availability_rows(instance))
+    for carrier, specs in _carrier_spec_index(instance).items():
+        for spec, entry in specs.items():
+            index.setdefault(spec, {}).setdefault(carrier, entry)
+    assigned = {unit_id for bucket in index.values() for unit_id in bucket}
+    return index, assigned
+
+
 # --------------------------------------------------------------------------- #
 # 卡片与行
 # --------------------------------------------------------------------------- #
@@ -594,9 +650,7 @@ def build_armory_sheet(
         pool = [unit for unit in units if unit.displayable]
     data = _cost_data(instance)
 
-    rows = _availability_rows(instance)
-    spec_index = _spec_unit_index(rows)
-    assigned = {unit_id for _, unit_id, _ in rows}
+    spec_index, assigned = _spec_units(instance)
 
     availability_of: dict[int, int] = {}
     order_of: dict[int, int] = {}
@@ -705,10 +759,13 @@ def count_units(
     unit_ids = _column(table, "Id")
     countries = _column(table, "CountryId")
 
-    assigned = {unit_id for _, unit_id, _ in _availability_rows(instance)}
     allowed: set[int] | None = None
-    if specialization_id is not None:
-        allowed = set(_spec_unit_index(_availability_rows(instance)).get(specialization_id, {}))
+    assigned: set[int] = set()
+    if specialization_id is not None or only_unassigned:
+        # ❗ 与 `build_armory_sheet` **同一份口径**（直挂 + 运输载具都在 `_spec_units` 里合过）。
+        spec_index, assigned = _spec_units(instance)
+        if specialization_id is not None:
+            allowed = set(spec_index.get(specialization_id, {}))
 
     unclassified = unclassified_country_ids(instance) if country_id is not None else frozenset()
     total = 0

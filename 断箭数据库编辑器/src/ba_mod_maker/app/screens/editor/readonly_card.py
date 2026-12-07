@@ -75,10 +75,8 @@ from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.app.viewmodel.unit_card import (
     CardOptionGroup,
     CardOptionRow,
-    TurretSlotCell,
     UnitCard,
 )
-from ba_mod_maker.app.widgets.flow_layout import FlowLayout
 
 #: 21 个槽那一排格子上，名字最长留几个字（再长就把一排挤成一列 —— 全文在 tooltip 里）。
 CHIP_NAME_LIMIT = 12
@@ -109,17 +107,10 @@ class ReadOnlyCardPanel(UnitCardPanel):
         self.setProperty("role", "readonly-card")
         #: 这个单位头上的校验命中（只画角标；文案与旧卡一致，见 validation_text）。
         self._validation: tuple = ()
-        #: 21 格那一排的格子（每次重排重建；用例与"21 个一个不少"都按它读）。
-        self._slot_chips: list[QLabel] = []
 
     def clear(self) -> None:
-        """基类那一条 + 把 21 格那一排的引用丢掉（它们已经跟着正文一起被销毁了）。
-
-        ❗ 不清的话 slot_chips 会指着一批已经 deleteLater 的标签 —— 用例一碰就
-        RuntimeError（Internal C++ object already deleted）。
-        """
+        """基类那一条（正文一起销毁）。"""
         super().clear()
-        self._slot_chips = []
 
     # ------------------------------------------------------------------ #
     # 三处可点的入口：全部拿掉
@@ -216,22 +207,24 @@ class ReadOnlyCardPanel(UnitCardPanel):
         return host
 
     # ------------------------------------------------------------------ #
-    # 块 5 + 块 10：改装槽 › 选项（互斥）+ 21 个炮塔挂载槽
+    # 块 5：改装槽 › 选项（互斥）
     # ------------------------------------------------------------------ #
 
     def _options_section(self, card: UnitCard) -> QWidget:
-        """改装槽那两块（原来是"槽名 + 当前 + 一串 ○/● 文字"，只读版：画全 + 可点）。
+        """改装槽那一块（原来是"槽名 + 当前 + 一串 ○/● 文字"，只读版：画全 + 可点）。
 
         - **槽内互斥**：一个槽一行"选中的那一项"高亮（role=option-row + selected=true），
           其余列在它下面 —— 项数就是 `N 选 1` 里的 N；
-        - **右边标费用与"它改了什么"**：`CardOptionRow.cost_text` + `.summary`；
-        - **21 个炮塔挂载槽一个都不折叠**：见 `_slot_grid`。
+        - **右边标费用与"它改了什么"**：`CardOptionRow.cost_text` + `.summary`。
+
+        ❌ **不再画炮塔挂载槽格子**（块 10）：用户 2026-12-06 指着卡上那格
+        「0 Bumerang Kor… #466」说「我觉得没有什么意义，删掉它」。炮塔本身在
+        ①/② 两块与左树「炮塔挂载槽」那一层照样看得到、点得动。
 
         ❗ 卡上**不给选**：换一项 = 写 `Options.IsDefault`，那件事在左边关系树的
         「🧩 改装槽 › ⋯」节点上（右键 → 选中这一项）。卡跟着数据重画。
         """
         frame, layout = self._frame("detail-card")
-        self._slot_chips = []
         header = QHBoxLayout()
         header.setSpacing(self._px(TOKENS.spacing.sm))
         header.addWidget(_label(f"🧩 改装槽（{len(card.card_options)}）", "detail-section"), 1)
@@ -268,8 +261,11 @@ class ReadOnlyCardPanel(UnitCardPanel):
         box.addLayout(head)
         for row in group.options:
             box.addWidget(self._option_row(group, row))
-        if group.occupied_slots:
-            box.addWidget(self._slot_grid(group))
+        # ❌ 这里原来在选项行下面再画一排「装着的炮塔挂载槽」格子（`0 Bumerang Kor… #466`）。
+        #    用户 2026-12-06 截图指着它：「你看看这个东西是什么，为什么会出现在这里，
+        #    我觉得没有什么意义，删掉它」—— 删掉。
+        #    炮塔照样看得到、点得动：编成台 ①/② 两块与左边关系树「炮塔挂载槽」那一层都在，
+        #    这一格只是把那件事在卡上又抄了一遍。
         return host
 
     def _option_row(self, group: CardOptionGroup, row: CardOptionRow) -> QWidget:
@@ -385,46 +381,6 @@ class ReadOnlyCardPanel(UnitCardPanel):
             host.activated.connect(lambda o=row.option_id: self._navigate("Options", o))
         return host
 
-    def _slot_grid(self, group: CardOptionGroup) -> QWidget:
-        """块 10 · 这条选项**真的装了东西**的那几个炮塔挂载槽。
-
-        ❗ 2026-12-02 用户口径（红框圈着选项行右边那一串 `1 2 3 … 20`）：
-        「画红框里的数字、说明没有任何意义，去掉」——
-        空槽不再画（它只有槽号，没有任何信息）。装了炮塔的照旧画一格，点它换中栏。
-
-        历史：2026-10-02 先把「N 空」压成裸槽号，这次连裸槽号也不画了。
-        `group.slots` 仍是 21 格（0..20），只是**画哪几格**由 `occupied` 决定。
-        """
-        host = QWidget()
-        host.setProperty("role", "card-flow")
-        box = QVBoxLayout(host)
-        box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(self._px(TOKENS.spacing.xs))
-        cells = QWidget()
-        cells.setProperty("role", "card-flow")
-        gap = self._px(TOKENS.spacing.xxs)
-        flow = FlowLayout(cells, h_spacing=gap, v_spacing=gap)
-        for cell in group.slots:
-            if not cell.occupied:
-                continue
-            flow.addWidget(self._slot_chip(cell))
-        box.addWidget(cells)
-        return host
-
-    def _slot_chip(self, cell: TurretSlotCell) -> QLabel:
-        """装了炮塔的那一格。名字太长就截断，全文在 tooltip 里。"""
-        # ❗ Id 并进格子文字：格子在 FlowLayout 里（一行好几个），**没有"右边"那一格**，
-        #    硬挂徽章会把它挤成两行。全文仍在 tooltip 里。
-        text = f"{cell.slot} {self._clip(cell.label)} #{cell.turret_id}"
-        tooltip = (
-            f"炮塔挂载槽 {cell.slot} → {cell.label}（Turrets #{cell.turret_id}）\n"
-            "点它 → 中栏换成这座炮塔的 10 列"
-        )
-        chip = CardNavLabel(text, "ability-chip", tooltip=tooltip)
-        chip.activated.connect(lambda t="Turrets", r=cell.turret_id: self._navigate(t, r))
-        self._slot_chips.append(chip)
-        return chip
-
     def _ability_chip(self, chip) -> QWidget:
         """只读卡上的能力格子：把"这一条落在 `Abilities` 哪一行"**并进格子文字**。
 
@@ -444,17 +400,8 @@ class ReadOnlyCardPanel(UnitCardPanel):
 
     @staticmethod
     def _clip(name: str) -> str:
-        """格子上的短名（设计稿块 10 的格子就是「7 MK82 SE x1」这种短字）。"""
+        """格子/行上的短名（设计稿里那种短字）。"""
         return name if len(name) <= CHIP_NAME_LIMIT else f"{name[:CHIP_NAME_LIMIT]}…"
-
-    @property
-    def slot_chips(self) -> tuple[QLabel, ...]:
-        """21 格那几排的**全部格子**（顺序 = 画出来的顺序；用例按它验"21 个一个不少"）。
-
-        有几个"占了槽的选项"就有几排，每排恰好 21 格 —— 这是用户明确要的那条：
-        **21 个炮塔挂载槽全部列出来，一个都不折叠**。
-        """
-        return tuple(self._slot_chips)
 
     @property
     def nav_labels(self) -> tuple[QLabel, ...]:
