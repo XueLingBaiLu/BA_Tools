@@ -3482,6 +3482,15 @@ def option_short_labels(data: CardData, modification_id: int) -> dict[int, str]:
     return out
 
 
+def option_display_label(data: CardData, option_id: int) -> str:
+    """一条选项在界面上**显示的名字**（= `_option_label`：UIName 优先、本地化后的那个）。
+
+    对外只留这一个名字 —— 中栏 ⑧、状态栏、炮塔抬头都走它（用户 2026-12-07：
+    「右边改为 Anti-Tank 时，中间还是显示的 AT，而不是 Anti-Tank」）。
+    """
+    return _option_label(data, option_id)
+
+
 def _option_label(data: CardData, option_id: int) -> str:
     """一条选项给人看的短名 —— **只有这一处**。
 

@@ -335,6 +335,9 @@ class ReadOnlyCardPanel(UnitCardPanel):
         #    （状态栏「已选中「X」（+10）」），第二次 writes 已经是空的，于是**后一句把它
         #    盖掉** ——「X」已经是这个槽选中的那一项。用户刚点完就看到这句，与事实相反。
         #    实测（真机 CU，route=global_input 点这一行）就是这个症状。
+        # ❗ 这一行写的是 `row.label`（**界面名优先**，`Options.UIName` 本地化后的那个）。
+        #    用户 2026-12-07 拍板：「跟选项界面名——保持现在的行为」（改界面名立刻变；
+        #    改内部名不影响卡上那一行 —— 中栏 ⑧ 写的是另一份槽内短名，来自内部名）。
         name = CardNavLabel(
             f"{mark} {row.label}",
             "weapon-name" if row.selected else "detail-link",

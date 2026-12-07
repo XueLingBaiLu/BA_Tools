@@ -48,7 +48,7 @@ from ba_mod_maker.app.viewmodel.unit_card import (
     OptionEffect,
     card_option_groups,
     exclusive_selection_writes,
-    option_short_labels,
+    option_display_label,
     row_name,
     short_names,
 )
@@ -483,14 +483,23 @@ def slot_titles(data: CardData, groups: tuple[CardOptionGroup, ...]) -> dict[int
 
 
 def slot_option_labels(data: CardData, modification_id: int) -> dict[int, str]:
-    """槽内每一项的**短名** —— 转发 `unit_card.option_short_labels`（口径只有那一份）。
+    """槽内每一项在界面上**显示的名字** —— `unit_card.option_display_label`（界面名优先）。
 
-    两条口径（先掐槽名前缀、再退同槽共有词）与逐条理由都搬到了 `unit_card`：
-    卡片的 `_option_label` 在「本地化值是 null」那条回退链上也要用它，
-    而 bench_slots 已经 import unit_card、反过来不行。这里保留这个名字是因为
-    `bench_turrets` 等调用方按它 import（改名要动一片，不值当）。
+    ❗ 2026-12-07 改了取数（用户编成台截图：「右边改为 Anti-Tank 时，中间还是显示的 AT，
+    而不是 Anti-Tank」）：从前这里给的是**由内部名掐出来的短名**
+    （`Options.Name` 去掉槽名前缀 / 同槽共词 -> `Base` / `LongRange`），
+    所以改「选项界面名」时中栏纹丝不动。现在统一用 `Options.UIName` 那一份
+    （与左卡 `CardOptionRow.label` 同一个），改界面名立刻跟着变。
+    短名那一份还留在 `unit_card.option_short_labels`（`_option_label` 的兜底链上要用）。
+
+    函数名沿用旧名是因为 `bench_turrets` 等调用方按它 import（改名要动一片）。
     """
-    return option_short_labels(data, modification_id)
+    options = data.options_of(modification_id)
+    rows = data.t(OPTIONS_TABLE)
+    return {
+        rows.i(option, "Id"): option_display_label(data, rows.i(option, "Id"))
+        for option in options
+    }
 
 
 def option_icon(data: CardData, option_id: int) -> str:
@@ -547,16 +556,21 @@ def mod_groups(
 
 
 def slot_views(data: CardData, unit_id: int, *, selected: Any = None) -> tuple[SlotGroupView, ...]:
-    """④ 界面上要画的那一份：槽名 + 槽内每一项的（短名 / 效果 / 费用 / 选中态 / 图）。"""
+    """④ 界面上要画的那一份：槽名 + 槽内每一项的（名字 / 效果 / 费用 / 选中态 / 图）。"""
     groups = mod_groups(data, unit_id, selected=selected)
     titles = slot_titles(data, groups)
     out: list[SlotGroupView] = []
     for group in groups:
-        labels = slot_option_labels(data, group.modification_id)
         options = tuple(
             SlotOptionView(
                 option_id=option.option_id,
-                name=labels.get(option.option_id) or option.label,
+                # ❗ 这一行写**界面名**（`Options.UIName`，`CardOptionRow.label` 那一份，
+                # 与左卡同一条口径）。2026-12-07 用户（编成台截图）：
+                # 「右边改为 Anti-Tank 时，中间还是显示的 AT，而不是 Anti-Tank」——
+                # 从前这里用的是 `option_short_labels`（由**内部名**掐出来的短名），
+                # 于是改界面名时中栏不动。短名那一份仍留在 `slot_option_labels`
+                # （炮塔那一块的抬头 / 状态栏那句话还在用它）。
+                name=option.label,
                 detail=option_effect_text(data, option),
                 cost_text=option.cost_text,
                 selected=option.selected,
