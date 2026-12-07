@@ -88,12 +88,12 @@ from ba_mod_maker.core.errors import TableError
 #: 属性栏那几块抬头的**默认值**（三类都画时才用得上的那一种）。
 #: ❗ 里面**不带编号**：编号 = 摆第几块，由 bench_page 生成（一份数据一个说法）。
 #: 拆块之后每块只画一类，抬头按 kinds 现算，见 StatsBench.__init__。
-STATS_TITLE = "装甲 / 机动 / 能力"
+STATS_TITLE = "🛡 装甲 / 🚗 机动 / ✨ 能力"
 STATS_HINT = "UnitArmors · UnitPropulsions · UnitAbilities"
 
 #: 改装槽抬头的**默认值**（❌ 不带编号）：载具 / 飞机摆 ②，步兵摆 ⑧
 #: —— 编号由 bench_page 按位置写，块自己写死就会出现两个说法。
-SLOTS_TITLE = "改装槽（槽内互斥）"
+SLOTS_TITLE = "🔧 改装槽（槽内互斥）"
 #: 抬头右边那句灰字 —— 只留**表名**。
 #: 用户 2026-12-02：「检查所有类似于红框里的这种多余的说明文字，观感非常不好，全部去掉」——
 #: 原来那句是「Modifications / Options · 选中哪个决定这个班变成什么」。
@@ -209,10 +209,11 @@ class StatsBench(QWidget):
             return
         self._lines = vm.stat_lines(context.data, context.unit_id, kinds=self._kinds)
         if not self._lines:
+            # ❗ 空态用**类别名**（`专精可用性`），不带抬头那个 emoji —— 一句话里塞图形
+            #    会读成「还没有🎖 专精可用性行」（2026-12-07 加 emoji 时当场踩到）。
+            names = " / ".join(kind.category for kind in self._kinds)
             self._add_body(
-                BenchEmpty(
-                    f"（本单位还没有{vm.stat_block_title(self._kinds)}行 —— 用右上角的 ＋ 挂一行）"
-                )
+                BenchEmpty(f"（本单位还没有{names}行 —— 用右上角的 ＋ 挂一行）")
             )
             return
         for line in self._lines:

@@ -92,7 +92,8 @@ def _number_sections(sections: tuple[QWidget, ...]) -> None:
 #: 加形态时改这里（不要在 main_window 里再抄一份）。
 KIND_TIPS: dict[str, str] = {
     KIND_SQUAD: (
-        "进编成台：一格一个兵 / 班用武器与弹药 / 装甲·机动·能力 / 传感器 / 专精可用性 / 改装槽"
+        "进编成台：一格一个兵 / 班用武器与弹药 / 装甲·机动·能力 / 传感器 / 专精可用性 / "
+        "改装槽 / 运输（能搭载本班）"
     ),
     KIND_AIR: (
         "进编成台：挂载槽 / 改装槽 / 炮塔 › 武器 › 弹种 / 装甲·机动·能力 / 传感器 / "
@@ -240,6 +241,9 @@ class BenchPage(EditorPage):
             "bench_sensors",
             "bench_specs",
             "bench_slots",
+            # ❗ 2026-12-07：步兵也要看「谁能搭载本班」（用户指着 PTRK Kornet 的编成台说的）。
+            #    载具 / 飞机那一支的「运输」是**反方向**（本车能运谁），名字与位置都镜像过来。
+            "bench_carriers",
         ),
         KIND_VEHICLE: (
             # ❗ 2026-11-11：**所有载具都显示挂载槽**（此前只有飞机 / 直升机有）。
@@ -291,6 +295,7 @@ class BenchPage(EditorPage):
         （实测 1–8 个选项，列得下）。
         """
         if kind == KIND_SQUAD:
+            from ba_mod_maker.app.widgets.bench_carriers import CarrierBench
             from ba_mod_maker.app.widgets.bench_loadout import LoadoutBench
             from ba_mod_maker.app.widgets.bench_slots import SlotsBench
             from ba_mod_maker.app.widgets.bench_squad import SquadBench
@@ -298,11 +303,16 @@ class BenchPage(EditorPage):
             self.bench_squad = SquadBench()
             self.bench_loadout = LoadoutBench()
             self.bench_slots = SlotsBench()
+            # ❗ 2026-12-07（用户指着 PTRK Kornet 的编成台）：「需要在步兵的编成台也显示
+            #    哪些载具能搭载该步兵」。**只读**一块 —— 方向与载具那一支的「运输」相反，
+            #    增删配对仍然在**载具**那一页做（`TransportAvailabilities.UnitId` 是载具）。
+            self.bench_carriers = CarrierBench()
             widgets = (
                 self.bench_squad,
                 self.bench_loadout,
                 *self._stats_blocks(),
                 self.bench_slots,
+                self.bench_carriers,
             )
         elif kind == KIND_AIR:
             from ba_mod_maker.app.widgets.bench_hardpoints import HardpointsBench
@@ -544,6 +554,9 @@ class BenchPage(EditorPage):
         "SpecializationAvailabilities",
         "Modifications",
         "Options",
+        # ❗ 2026-12-07：步兵那一栏「运输（能搭载本班）」画的就是它 —— 不进署名的话，
+        #    别的页面（载具编成台）加 / 删一条配对之后切回来，这一栏还是旧名单。
+        "TransportAvailabilities",
     )
 
     #: 左卡落后多少毫秒跟上（够看出"它变了"，又不让用户觉得卡）。

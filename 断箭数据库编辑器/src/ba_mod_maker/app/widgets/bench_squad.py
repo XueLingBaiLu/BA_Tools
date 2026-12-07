@@ -53,7 +53,7 @@ from ba_mod_maker.core.assets.families import WEAPON_ICON_FAMILY
 from ba_mod_maker.core.errors import BaModMakerError
 
 #: 抬头（照设计稿原字）。用户 2026-12-02：「**「这个班」改成「班组成员」**」。
-TITLE = "① 班组成员"
+TITLE = "👥 班组成员"
 #: 抬头右边那句灰字 —— 只留**表名**。
 #: 用户 2026-12-02（圈着后半句截图）：「检查所有类似于红框里的这种多余的说明文字，
 #: 观感非常不好，全部去掉」—— 原来那句是

@@ -48,7 +48,7 @@ from ba_mod_maker.core.edit.refs import CellRef
 from ba_mod_maker.core.errors import BaModMakerError
 
 #: 抬头（与设计图逐字一致）：④ 的标题与灰字表名。
-TITLE = "④ 运输"
+TITLE = "🚚 运输"
 HINT = "TransportAvailabilities"
 
 #: 还没选中单位时那句灰字（**不是空框** —— 空框看不出是空的还是没画出来）。

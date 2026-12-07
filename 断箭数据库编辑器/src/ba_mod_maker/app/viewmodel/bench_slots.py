@@ -78,19 +78,27 @@ class StatKind:
     category: str
     #: 抬头那颗按钮上的字
     action: str
+    #: 抬头那一行的 emoji（用户 2026-12-07：「编成台上的每个模块都加上 emoji」）。
+    #: 与 `pages/base.py::CARD_BLOCKS`（同一屏那张可编辑卡）**同一套图形**，别另发明一套。
+    emoji: str = ""
+
+    @property
+    def title(self) -> str:
+        """抬头那一段字：`🛡 装甲`（没有 emoji 就只给类别 —— 与加 emoji 之前逐字一致）。"""
+        return f"{self.emoji} {self.category}" if self.emoji else self.category
 
 
 #: ③ 原本的三类（装甲 / 机动 / 能力）—— **顺序 = 界面上那三栏的顺序**。
 STAT_KINDS: tuple[StatKind, ...] = (
-    StatKind("UnitArmors", "ArmorId", "Armors", "装甲", "＋ 装甲"),
-    StatKind("UnitPropulsions", "MobilityId", "Mobility", "机动", "＋ 机动"),
-    StatKind("UnitAbilities", "AbilityId", "Abilities", "能力", "＋ 能力"),
+    StatKind("UnitArmors", "ArmorId", "Armors", "装甲", "＋ 装甲", "🛡"),
+    StatKind("UnitPropulsions", "MobilityId", "Mobility", "机动", "＋ 机动", "🚗"),
+    StatKind("UnitAbilities", "AbilityId", "Abilities", "能力", "＋ 能力", "✨"),
 )
 
 #: 传感器（用户 2026-10-02 定：「传感器」自己单独一栏）—— 三种形态都常显。
 #: 数据侧：SensorUnits 全库 609 行 / 539 个单位，**每个单位 1–3 行**（实测 473/62/4），
 #: 所以这一栏在三种形态上都有行可画（规则 req.SensorUnits 也要求 ≥1）。
-SENSOR_KIND = StatKind("SensorUnits", "SensorId", "Sensors", "传感器", "＋ 传感器")
+SENSOR_KIND = StatKind("SensorUnits", "SensorId", "Sensors", "传感器", "＋ 传感器", "📡")
 
 #: 专精可用性（用户 2026-10-02 定：也单独一栏）。**空就空着**，不填假值。
 #: 取数口径**照抄** relation_tree._specs_group：一行 = SpecializationAvailabilities
@@ -102,6 +110,7 @@ SPEC_KIND = StatKind(
     "Specializations",
     "专精可用性",
     "＋ 专精可用性",
+    "🎖",
 )
 
 #: 这一块能画的那几类（顺序 = 界面上各栏的顺序，见 bench_page 的装配）。
@@ -125,8 +134,11 @@ def stat_block_title(kinds: tuple[StatKind, ...]) -> str:
 
     编号由**摆第几块**决定（bench_page 装配时按位置写），所以这里一个字都不带
     —— 块的常量里写死编号就会出现「摆 ⑧ 却写着 ④」那种一份数据两个说法。
+
+    2026-12-07（用户：「编成台上的每个模块都加上 emoji」）：每类前面加它的 `emoji`，
+    所以三类一起画时是 `🛡 装甲 / 🚗 机动 / ✨ 能力`。
     """
-    return " / ".join(kind.category for kind in kinds)
+    return " / ".join(kind.title for kind in kinds)
 
 
 def stat_block_hint(kinds: tuple[StatKind, ...]) -> str:
