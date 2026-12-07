@@ -313,6 +313,10 @@ class InlineEditor(QFrame):
         self._foreign_query: str | None = None
         #: 美术列（缩略图 / 图标 / 立绘）那个可编辑下拉的最近一次查询词。
         self._art_query: str | None = None
+        #: 资源键那一列**全部**合法键（折叠后），算一次就留着 —— 黄边提示要拿它判
+        #: "这串字库里有没有"。实测一次 688 条 / 16.7ms（`_work/probe_resource_key_warn.py`），
+        #: 每次按键都现算是白花钱。
+        self._known_keys: frozenset[str] | None = None
         #: 资源键那条下拉的候选列表（要自己在它上面收鼠标松开，见 `_build_resource_key`）。
         self._popup_view: QAbstractItemView | None = None
         #: 这一列能不能留空（None = 还没算过；见 `_column_nullable`）。
@@ -575,6 +579,9 @@ class InlineEditor(QFrame):
                 popup.clicked.connect(self._on_candidate_clicked)  # 能发的环境里也认
         # 这两条放在初值设好**之后**才接：否则上面那几句会当场触发一次 commit。
         combo.editTextChanged.connect(self._on_art_text_changed)
+        # 每改一个字刷一下"库里有没有这个键"的黄字提示（只查缓存好的键集合，实测 0.25ms）——
+        # ⚠️ 别接 `_update_preview`：那条会走 `value()` → `_resource_key_value()` 的全量扫描。
+        combo.editTextChanged.connect(lambda _text: self._update_preview())
         combo.currentIndexChanged.connect(lambda _i: self._commit())
         if combo.lineEdit() is not None:
             combo.lineEdit().setPlaceholderText("🔎 打字筛用过的名字…")
@@ -632,10 +639,19 @@ class InlineEditor(QFrame):
         self._reload_art_items(text)
 
     def _reload_art_items(self, needle: str) -> None:
-        """按当前文本重建候选：**把用户打的字原样还回去**（clear 会把行编辑冲掉）。"""
+        """按当前文本重建候选：**把用户打的字原样还回去**（clear 会把行编辑冲掉）。
+
+        ❗ 光标位置也要还（2026-12-07 用户截图：「如果我从中间改这个名字的话，光标会自动
+        退到最末端，这很不方便」）：`_refill_combo` 是"清空 + 逐条 addItem"，而
+        `combo.setEditText()` 会把光标**送到末尾** —— 于是在中间打一个字、下一个字就跑到
+        尾巴上去了。实测（`_work\probe_cursor_and_spec.py`）：在 `ABCDEF` 的第 2 位打一个
+        `X`，改之前 text=`ABXCDEF`、cursor **7**；改之后 cursor 2+1=3。
+        """
         combo = self._input
         if not isinstance(combo, QComboBox) or self._instance is None:
             return
+        line = combo.lineEdit()
+        cursor = line.cursorPosition() if line is not None else -1
         keys = resource_key_candidates(
             self._instance,
             self._cell.ref.table,
@@ -647,6 +663,8 @@ class InlineEditor(QFrame):
         try:
             _refill_combo(combo, ((key, key) for key in keys))
             combo.setEditText(needle)
+            if line is not None and 0 <= cursor <= len(needle):
+                line.setCursorPosition(cursor)
         finally:
             combo.blockSignals(False)
         # 把筛好的候选**当场弹出来**：不弹出的话用户只看见自己打的字，
@@ -694,6 +712,10 @@ class InlineEditor(QFrame):
         combo = self._input
         if not isinstance(combo, QComboBox) or self._instance is None:
             return
+        # ❗ 光标也要还（见 `_reload_art_items` 的同一条）：`setEditText()` 会把光标送到末尾，
+        #    在搜索词中间改字就会一个字跳一次尾巴。
+        line = combo.lineEdit()
+        cursor = line.cursorPosition() if line is not None else -1
         keep = combo.currentData()
         hits = search_rows(self._instance, self._cell.foreign, needle, limit=FOREIGN_CHOICES)
         self._foreign_hits = hits
@@ -708,6 +730,8 @@ class InlineEditor(QFrame):
                 if index >= 0:
                     combo.setCurrentIndex(index)
             combo.setEditText(needle)
+            if line is not None and 0 <= cursor <= len(needle):
+                line.setCursorPosition(cursor)
         finally:
             combo.blockSignals(False)
         if not combo.count():
@@ -912,12 +936,19 @@ class InlineEditor(QFrame):
         return self._nullable
 
     def _refresh_warning(self) -> None:
-        """这一格现在的字**可能存不住**就画成黄边（只提示，什么都不拦）。"""
+        """这一格现在的字**可能存不住 / 可能不对**就画成黄边（只提示，什么都不拦）。"""
         widget = self._input
         if widget is None:
             return
         risky = False
-        if not self._column_nullable():
+        if self._cell.control == CONTROL_RESOURCE and isinstance(widget, QComboBox):
+            # 资源键那一列：**打的字对不上库里任何一个键**就黄边
+            # （2026-12-07 起这里不再拦人，见 `_resource_key_value`）。
+            # 黄边就是"这一格可能不对"的唯一提示：一半搜索词（`AT`）、拼错的键、
+            # 从别的表抄来的键都会亮 —— 但照样写得进去。
+            typed = widget.currentText().strip()
+            risky = bool(typed) and not self._resource_key_known(typed)
+        if not risky and not self._column_nullable():
             try:
                 risky = self.value() is None
             except BaModMakerError:
@@ -951,16 +982,17 @@ class InlineEditor(QFrame):
         return parse_cell_text(self._cell, self._input.text())
 
     def _resource_key_value(self) -> str:
-        """资源键那一格收工时取哪个值 —— 三档，**不猜、也不静默写坏**。
+        """资源键那一格收工时取哪个值 —— **不拦人**，只尽量把打的字对到库里那个键上。
 
         1. 框里那串字**正好是某一项**（点了候选，或把完整键名粘/打完）→ 用它；
-        2. 那串字**只是某个键的一部分** → 说明用户打的是**搜索词**（「stryker」），
-           抛错、不写、不关浮层：把半截搜索词写进这一格 = 悄悄把数据写坏；
-        3. 谁都对不上 → 当成**库里还没有的新键**，照旧允许直接填（改动前那个纯文本框
-           就是这个行为 —— 不能因为换成下拉就把「填一个新键」这条路堵死）。
+        2. 那串字是**若干个键的一段**（搜索词，例 `AT`）→ **照原样写**；
+        3. 谁都对不上 → 同样照原样写（库里还没有的新键，改动前那个纯文本框就是这个行为）。
 
-        为什么要有第 2 条：可编辑下拉里，用户打完筛选词常常**直接点走**（改主意了）。
-        旧文本框那条路下这只会写进一个拼错的名字，而下拉这边写进去的是**搜索词本身**。
+        ❗ 第 2 条 2026-12-07 改口径（用户截图，右栏「选项界面名」打 `AT`，红字
+        「不是这一列里的名字（这是搜索词，筛出 43 条）」）：
+        > 「数据库编辑器里不要有这样的硬限制」
+        从前这里抛错、不写、也不关浮层；现在**写进去**，只在"这串字库里没有"时把
+        输入框画黄边（`_refresh_warning`，只提示、不拦任何操作）。
         """
         combo = self._input
         typed = combo.currentText().strip()
@@ -975,8 +1007,7 @@ class InlineEditor(QFrame):
             self._instance,
             self._cell.ref.table,
             self._cell.ref.column,
-            # ❗ 这里要**全量**（不截断）：截断了「正好是某一项」就查不到、
-            #    那条搜索词守卫也会漏 —— 两者都靠这份完整名单。
+            # ❗ 这里要**全量**（不截断）：截断了「正好是某一项」就查不到。
             limit=None,
         )
         folded = {match_text(key): key for key in keys}
@@ -989,12 +1020,65 @@ class InlineEditor(QFrame):
             # （`_selected_foreign_id` 第 3 条：「恰好一条才用」）。
             # 不然按回车 / 点走之后还得回去点一下那条候选（同一句用户口径）。
             return matched[0]
-        if matched:
-            raise TableError(
-                f"「{typed}」不是这一列里的名字（这是搜索词，筛出 {len(matched)} 条）",
-                hint="从弹出来的列表里选一条；要填库里还没有的键，就把完整键名打完",
-            )
-        return typed  # ③ 库里还没有这个键：照旧允许
+        return typed  # ②/③ 库里没有这串字 / 它只是一段搜索词：照原样写（黄边提示，不拦）
+
+    def _known_resource_keys(self) -> frozenset[str]:
+        """这一列**全部**合法资源键（`match_text` 折叠过），算一次就缓存。
+
+        实测（`_work/probe_resource_key_warn.py`，52085）：`Options.UIName` **688** 条 /
+        16.7 ms 一次；同批其它列 0.3–6.7 ms。缓存起来之后每次按键只是一次集合查。
+        """
+        if self._known_keys is None:
+            instance = self._instance
+            if instance is None:
+                self._known_keys = frozenset()
+            else:
+                keys = resource_key_candidates(
+                    instance, self._cell.ref.table, self._cell.ref.column, limit=None
+                )
+                self._known_keys = frozenset(match_text(key) for key in keys)
+        return self._known_keys
+
+    def _resource_key_known(self, typed: str) -> bool:
+        """这串字**能被落成库里的某个键**吗 —— 与 `_resource_key_value` 同一套判据。
+
+        - 正好是某个键（同形字折叠）→ 认；
+        - 只是**一个**键的一段（`US_STRYKER_RV` 之于 `US_STRYKER_RV-Label`）→ 认：
+          收工时那一条会落成那个完整键（`_resource_key_value` 的第 ② 档）。
+        """
+        want = match_text(typed)
+        keys = self._known_resource_keys()
+        if want in keys:
+            return True
+        return sum(1 for key in keys if want in key) == 1
+
+    def _resource_hint(self) -> str:
+        """资源键那一格现在该提示什么（空串 = 不用提示）。
+
+        ❗ 为什么用"值右边那一段小字"提示（2026-12-07 实测量到的一件事）：
+        `state="warning"` 那圈**黄边在浮层里根本画不出来** ——
+        `QFrame[role="inline-editor"] QLineEdit/QComboBox` 那条 `border: none` 比
+        `QLineEdit[state="warning"]` 更具体，Qt 取它（`_work\probe_warning_visible.py`：
+        warning 态抓图里警告色像素 **0**，正常态也是 0）。所以 `state` 照设（别的宿主 /
+        以后的样式还能用），真正给人看的是这段黄字 —— 只在"这串字库里没有"时出现。
+        """
+        if self._cell.control != CONTROL_RESOURCE or not isinstance(self._input, QComboBox):
+            return ""
+        typed = self._input.currentText().strip()
+        if not typed or self._resource_key_known(typed):
+            return ""
+        return "⚠ 库里没有这个键"
+
+    def _show_resource_hint(self) -> None:
+        """把提示写进值右边那一小段（黄字；没有提示就清空并撤掉色）。"""
+        text = self._resource_hint()
+        self._preview.setText(text)
+        tone = "warning" if text else ""
+        if (self._preview.property("tone") or "") == tone:
+            return
+        self._preview.setProperty("tone", tone)
+        self._preview.style().unpolish(self._preview)
+        self._preview.style().polish(self._preview)
 
     def _selected_foreign_id(self) -> int:
         """下拉/打字 -> Id。**不猜**：对不上就明说，绝不在多条同名里替用户挑一条。
@@ -1081,6 +1165,11 @@ class InlineEditor(QFrame):
         这条在每次改字时都会走，正是提示该出现/消失的时机。**只是提示，不拦任何操作。**
         """
         self._refresh_warning()
+        if self._cell.control == CONTROL_RESOURCE:
+            # 资源键那一列：值右边那一段写的是"这串字库里有没有"（黄字），
+            # **不走下面 `value()`** —— 那条会做一次全量键表扫描（688 条 / 16.7ms）。
+            self._show_resource_hint()
+            return
         try:
             value = self.value()
         except BaModMakerError:

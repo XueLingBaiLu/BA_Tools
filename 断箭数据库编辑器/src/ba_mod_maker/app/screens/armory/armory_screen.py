@@ -845,22 +845,13 @@ class ArmoryScreen(QWidget):
     def _on_variant_requested(self, unit_id: int) -> None:
         """跳到改型指向的那个单位。
 
-        目标单位可能**不在当前视野里**（比如它属于另一个专精），那就先退到"全部单位"
-        再选，而不是让面板空着。
+        ❗ 2026-12-07 改口径（用户截图，在改装下拉里换了一项之后）：
+        > 「在这里调整了改装之后，会自动回到全部专精，这并不合理」
+        从前这里在"目标不在当前视野里"时会**把专精 / 类别 / 搜索词全清掉**再跳 ——
+        用户辛苦筛出来的那面墙就这么没了。现在**一个筛选都不动**：右卡直接换成目标单位，
+        卡墙照旧按用户选的专精显示（目标不在这一屏也无妨，它就在右卡上，
+        要把它找出来再点「全部专精」就是了）。
         """
-        visible = {card.unit_id for row in self._rows for card in row.armory_row.cards}
-        if unit_id not in visible:
-            self._specialization_id = None
-            self._category = None
-            self._filter_text = ""
-            self._search.blockSignals(True)
-            self._search.setText("")
-            self._search.blockSignals(False)
-            self._check_spec_chip(None)
-            chip = self._category_buttons.get(None)
-            if chip is not None:
-                chip.setChecked(True)
-            self.refresh()
         self._on_card_clicked(unit_id)
 
     def _on_card_activated(self, unit_id: int) -> None:

@@ -1468,6 +1468,13 @@ QLabel[role="inline-raw"] {
     font-size: @{typography.size-xs}px;
 }
 
+/* 值右边那段小字改成**提示**时（例：「⚠ 库里没有这个键」）用警告色。
+   ❗ 必须比上面那条更具体：两条都是"一个属性"的选择器，写短了会被上面那条按顺序压掉
+   （实测：只设 tone 时字仍是灰的，2026-12-07）。 */
+QLabel[role="inline-raw"][tone="warning"] {
+    color: @{color.warning};
+}
+
 QLabel[role="inline-error"] {
     color: @{color.danger};
     font-size: @{typography.size-sm}px;
