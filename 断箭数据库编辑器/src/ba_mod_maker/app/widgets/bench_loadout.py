@@ -64,6 +64,12 @@ from ba_mod_maker.app.viewmodel.bench_loadout import (
     registered_weapon_ids,
     structure_key,
 )
+from ba_mod_maker.app.viewmodel.bench_turrets import (
+    ammo_fill_for,
+    common_ammo,
+    common_quantity,
+    new_ammo_values,
+)
 from ba_mod_maker.app.widgets.bench_kit import (
     BenchAction,
     BenchEmpty,
@@ -788,7 +794,18 @@ class LoadoutBench(QWidget):
     # ------------------------------------------------------------------ #
 
     def _on_weapon_picked(self, weapon_id: int) -> None:
-        """挑好一件武器 -> 插一行 `SquadWeapons`（关联行；Weapons 模板行不动）。"""
+        """挑好一件武器 -> 插一行 `SquadWeapons`（关联行；Weapons 模板行不动）。
+
+        ⭐ 同一笔里**自动配弹**（用户 2026-12-11：「我在添加一把武器的时候，希望工具自动为
+        我选择最常用的弹药以及弹药数量，**如果实在没有才显示空**」）：
+        口径只有一份 —— `viewmodel/bench_turrets.ammo_fill_for`（全库这门武器最常用的那一对
+        (弹种, 数量)，与「＋ 挂武器」那条路同一份）。三条分支各说一句实话：
+
+        - 全库有这门枪的弹药行 -> 补最常用的那一对；
+        - 全库**一条都没有**（实测 7 把 / 804：M320、FIM-92 Stinger…）-> 留空
+          （界面上就是「缺弹 · 空枪」那一行），状态栏说一句"得自己挑"；
+        - 本单位**已经有**这门枪的弹药行 -> 一个字节都不动（不覆盖用户已有的配置）。
+        """
         self._close_picker()
         context = self._context
         if context is None:
@@ -801,9 +818,11 @@ class LoadoutBench(QWidget):
             # uniq.SquadWeapons（UnitId + WeaponId）是 error 级：同一个班 × 同一门枪只留一行。
             self._say(f"{label} 已经在班用武器里了 —— 同一个班 × 同一门枪只留一行")
             return
+        # ❗ 必须在**插之前**问：插完这一笔，"本单位有没有这门武器的弹"可能就变成 True 了。
+        fill = ammo_fill_for(data, context.unit_id, weapon_id)
         # ❗ 新行 Id 走 core/edit/clone.py::next_row_id（**别写"行数 + 1"**：Id 有大空洞，
         #    而且它会把"本会话删过的 Id"也算上 —— 只传 table 的话删掉最大 Id 会捡回那个号）。
-        row_id = context.insert_row(
+        row_id = context.insert_group(
             TABLE_SQUAD_WEAPONS,
             {
                 "Id": next_row_id(context.instance.table(TABLE_SQUAD_WEAPONS), context.changeset),
@@ -812,15 +831,45 @@ class LoadoutBench(QWidget):
                 # Order 排到最后：不打乱用户已经排好的清单（与注册武器那条同一口径）。
                 "Order": len(context.row_ids(TABLE_SQUAD_WEAPONS)),
             },
+            # ❗ 自动配的那一条弹与注册行**同一笔**：一次 Ctrl+Z 该整组回来
+            #    （口径同炮塔那条「＋ 挂武器」，见 widgets/bench_turrets.py）。
+            extras=(
+                lambda _main: (
+                    (
+                        TABLE_WEAPON_AMMO,
+                        new_ammo_values(
+                            data,
+                            context.unit_id,
+                            weapon_id,
+                            fill.ammo_id,
+                            changeset=context.changeset,
+                            quantity=fill.quantity,
+                        ),
+                    ),
+                )
+            )
+            if fill is not None
+            else None,
         )
-        self._say(
-            f"已加班用武器：{label}（SquadWeapons #{row_id}）"
-            "—— 它还没有配弹，点这一行尾巴的「＋」给它加一种弹"
-        )
+        if fill is not None:
+            tail = (
+                f" · 自动配弹：{fill.ammo_label} ×{fill.quantity}"
+                f" —— 点那一行「×{fill.quantity}」就地改"
+            )
+        elif common_ammo(data, weapon_id) is None:
+            tail = "—— 全库都没有这门枪的弹药行，得自己给它挑一种弹（点这一行尾巴的「＋」）"
+        else:
+            # 自动补弹不做的第三种情形（见 ammo_fill_for）：本单位**已经**有它的弹药行了。
+            tail = "—— 本单位已经有它的弹药行了，没动（要加别的弹点这一行尾巴的「＋」）"
+        self._say(f"已加班用武器：{label}（SquadWeapons #{row_id}）{tail}")
         self.refresh()
 
     def _on_ammo_picked(self, weapon_id: int, ammo_id: int) -> None:
-        """挑好一种弹 -> 插一行 `WeaponAmmunitions`（走 CARD_BLOCKS["weapons"] 那条落点）。"""
+        """挑好一种弹 -> 插一行 `WeaponAmmunitions`（走 CARD_BLOCKS["weapons"] 那条落点）。
+
+        携弹量同理不写死 1：库里这个组合最常用的那个数（`common_quantity`，与炮塔那条
+        「＋ 加弹种」同一份口径）；**库外组合**取不到 -> 1（那种组合本来就没有"常用"）。
+        """
         self._close_picker()
         context = self._context
         if context is None:
@@ -840,12 +889,16 @@ class LoadoutBench(QWidget):
         # ❗ 这一句必须在 **insert 之前**算：刚插进去的那一行会让"全库这把枪用过这种弹"
         #    当场变成 True —— 先插后判的话，提示永远不出现（实测踩到，用例抓住的）。
         known = ammo_is_known(data, context.unit_id, weapon_id, ammo_id)
+        # 数量同样是**插之前**算（插进去之后 common_quantity 会多算上自己这一行）。
+        quantity = common_quantity(data, weapon_id, ammo_id)
         table, row_id = context.add_block_row("weapons", weapon_id, ammo_id)
         # 挑到"全库没见过"的组合：**只提示、照样写**（用户点了他就是要 —— 这工具是给
         # mod 作者加新配置用的，堵死它等于把功能砍一半；口径见 Lead 2026-10-01 的批复）。
         note = "" if known else f"　⚠ 全库还没见过这件武器配「{ammo}」这种弹，游戏里可能不显示"
+        count_note = f"自动配 ×{quantity}" if quantity is not None else "默认 1 发"
         self._say(
-            f"已加弹：{weapon} × {ammo}（{table} #{row_id} · 默认 1 发 —— 点「×1」就地改）{note}"
+            f"已加弹：{weapon} × {ammo}（{table} #{row_id} · {count_note} —— "
+            f"点「×{1 if quantity is None else quantity}」就地改）{note}"
         )
         self.refresh()
 

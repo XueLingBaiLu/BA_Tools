@@ -1204,10 +1204,15 @@ class TurretsBench(QWidget):
             self._say(plan.refused)
             return 0
         row_id = int(context.insert_row(vm.TABLE_WEAPON_AMMO, plan.values))
+        # 数量：从库里抄来的最常用数量就是「自动配」，库外组合才是「默认 1」（口径见
+        # vm.common_quantity）—— 别在这儿再算一遍，plan 已经算好了。
+        quantity_note = (
+            f"自动配 ×{plan.quantity}" if plan.auto_quantity else f"默认 ×{plan.quantity}"
+        )
         self._say(
             f"已给 {plan.weapon_label}（Weapons #{plan.weapon_id}）加弹：{plan.ammo_label}"
             f"（Ammunitions #{plan.ammo_id}）—— WeaponAmmunitions #{row_id}"
-            "（本单位这一份 · 默认 ×1，点那一行的「×数量」就地改）· 撤销（Ctrl+Z）"
+            f"（本单位这一份 · {quantity_note}，点那一行的「×数量」就地改）· 撤销（Ctrl+Z）"
         )
         self.refresh()
         return row_id

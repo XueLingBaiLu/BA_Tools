@@ -811,6 +811,31 @@ def common_ammo(data: CardData, weapon_id: int) -> tuple[int, int] | None:
     return best[0]
 
 
+def common_quantity(data: CardData, weapon_id: int, ammo_id: int) -> int | None:
+    """这门枪配这种弹在**全库**最常用的那个数量；一条行都没有时 None。
+
+    口径（用户 2026-12-11：「希望工具自动为我选择最常用的**弹药以及弹药数量**」）：
+    在 `WeaponAmmunitions` 里数同一 `(WeaponId, AmmunitionId)` 的 `Quantity`，取出现次数
+    最多的那个数；**并列取小的**（同一动作重跑两次给同一个答案）。
+
+    测到的必要性（`_work/probe_weapon_default_ammo.py`，54821）：同枪同弹却不止一种数量的
+    武器有 **121** 把 —— 最典型是 #161 KS-K 的 12ga SLUG（×50 / ×48 / ×21 三种），
+    写死 1 发等于每次都让作者手工改。
+
+    ⛔ 这里**只读全库**，不看本单位：新加的那一条弹在本单位还没有行，没有"本单位常用"可言。
+    """
+    weapon_id, ammo_id = int(weapon_id), int(ammo_id)
+    if weapon_id <= 0 or ammo_id <= 0:
+        return None
+    rows = data.t(TABLE_WEAPON_AMMO)
+    counts: Counter[int] = Counter()
+    for row in rows.where2(COLUMN_WEAPON, weapon_id, COLUMN_AMMO, ammo_id):
+        counts[rows.i(row, COLUMN_QUANTITY)] += 1
+    if not counts:
+        return None
+    return min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+
+
 @dataclass(frozen=True, slots=True)
 class AmmoFill:
     """＋ 加一座炮塔 / 挂一门武器之后**自动补**的那一条弹（口径见 common_ammo）。"""
@@ -1251,8 +1276,11 @@ def new_ammo_values(
 
     - Id = **next_row_id**；UnitId = 本单位（这张表带 UnitId —— 只动本单位）；
     - Order = (本单位, 这门武器) 现有 Order 的**最大值 + 1**；
-    - Quantity 默认 **1**（设计图那格是「×数量」，加完点它就地改）；自动补弹那条传
-      `quantity=常见数量` —— 见 common_ammo()。
+    - Quantity：没给 `quantity` 时**不写死 1**，而是「全库这把枪配这种弹最常用的那个数」
+      （`common_quantity`，用户 2026-12-11：「自动为我选择最常用的弹药**以及弹药数量**」；
+      实测 M240 × M240 弹 = 400 发是 52 行里的多数 —— 写 1 发每次都让人手工改）。
+      只有**库里一条这个组合都没有**时才退回 1（库外组合，没有"常用"可言）。
+      自动补弹那条（`ammo_fill_for`）照旧把整对里的数量显式传进来。
     """
     unit_id, weapon_id, ammo_id = int(unit_id), int(weapon_id), int(ammo_id)
     table = (
@@ -1263,13 +1291,18 @@ def new_ammo_values(
     rows = data.t(TABLE_WEAPON_AMMO)
     siblings = rows.where2(COLUMN_UNIT, unit_id, COLUMN_WEAPON, weapon_id)
     order = max((rows.i(row, COLUMN_ORDER) for row in siblings), default=-1) + 1
+    if quantity is None:
+        common = common_quantity(data, weapon_id, ammo_id)
+        quantity_value = 1 if common is None else common
+    else:
+        quantity_value = max(1, int(quantity))
     return {
         COLUMN_ID: next_row_id(table, changeset),
         COLUMN_UNIT: unit_id,
         COLUMN_WEAPON: weapon_id,
         COLUMN_AMMO: ammo_id,
         COLUMN_ORDER: order,
-        COLUMN_QUANTITY: 1 if quantity is None else max(1, int(quantity)),
+        COLUMN_QUANTITY: quantity_value,
     }
 
 
@@ -1284,6 +1317,10 @@ class AddAmmoPlan:
     ammo_id: int = 0
     ammo_label: str = ""
     values: dict[str, Any] = field(default_factory=dict)
+    #: 写进去的携弹量，以及它是**库里最常用的那个数**（True）还是库外组合的兜底 1（False）——
+    #: 状态栏照这个说人话（「自动配 ×400」/「默认 ×1」），别自己再算一遍。
+    quantity: int = 1
+    auto_quantity: bool = False
     #: 这门枪**已经挂着**同一种弹（拒绝 —— 点「×数量」改数量就行，与 ② 那一块同口径）
     duplicated: bool = False
     refused: str = ""
@@ -1335,6 +1372,10 @@ def plan_add_ammo(
             duplicated=True,
             refused=f"{weapon_label} 已经挂着 {ammo_label} 了 —— 点那一行的「×数量」改数量就行",
         )
+    # 数量：库里这个组合的**最常用数量**（用户 2026-12-11：「自动为我选择最常用的…弹药数量」）；
+    # 库外组合取不到 -> 兜底 1（与从前一样）。
+    common = common_quantity(data, weapon_id, ammo_id)
+    quantity = 1 if common is None else common
     return AddAmmoPlan(
         unit_id=unit_id,
         turret_id=turret_id,
@@ -1342,7 +1383,11 @@ def plan_add_ammo(
         weapon_label=weapon_label,
         ammo_id=ammo_id,
         ammo_label=ammo_label,
-        values=new_ammo_values(data, unit_id, weapon_id, ammo_id, changeset=changeset),
+        values=new_ammo_values(
+            data, unit_id, weapon_id, ammo_id, changeset=changeset, quantity=quantity
+        ),
+        quantity=quantity,
+        auto_quantity=common is not None,
     )
 
 
@@ -1428,6 +1473,8 @@ __all__ = [
     "TurretRemoval",
     "TurretTree",
     "WeaponLine",
+    "common_ammo",
+    "common_quantity",
     "count_filled_slots",
     "current_option",
     "new_ammo_values",

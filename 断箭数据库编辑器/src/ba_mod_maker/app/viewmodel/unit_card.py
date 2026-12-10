@@ -1110,6 +1110,9 @@ class CardData:
         #: (表, 行 Id) -> 显示名。卡上一条选项就有好几条外键，一个单位几十条选项 ——
         #: display_name 是 O(行数)，不缓存的话换一格的刷新要扫几十万行。
         self._names: dict[tuple[str, int], str] = {}
+        #: `Options.ReplaceUnitId -> 行` 的倒排（`variant_options` 用）。
+        #: `invalidate` / `invalidate_for` 会把它丢掉 —— 改了 ReplaceUnitId 之后要重查。
+        self._variant_index: dict[int, tuple[Sequence[Any], ...]] | None = None
 
     @property
     def sharing(self) -> SharingIndex:
@@ -1172,6 +1175,8 @@ class CardData:
         self._sharing_seen = None
         # 显示名缓存一起丢：改了名字（UIName / Name / HUDName）之后卡上写的还得是新的。
         self._names.clear()
+        # 变体倒排（ReplaceUnitId -> 行）也丢：改了 ReplaceUnitId 之后要重查。
+        self._variant_index = None
 
     def invalidate_for(self, changeset) -> None:
         """按**变更集**丢缓存：丢的东西与 invalidate() 完全一样，**除了共享度**。
@@ -1203,6 +1208,7 @@ class CardData:
         for rows in self._tables.values():
             rows.invalidate()
         self._names.clear()
+        self._variant_index = None
 
     # -- 单位与它挂的东西 ------------------------------------------------ #
 
@@ -1368,15 +1374,25 @@ class CardData:
         """**指向**这个单位的替换选项（Options.ReplaceUnitId == unit_id）。
 
         实测 645：自己 0 条 Modification，是单位 108 的 Modification 743 里
-        option 3129 把它换出来的。全表扫一遍是 3800 行级别，可接受（结果缓存）。
+        option 3129 把它换出来的。
+
+        ❗ 2026-12-10 改成**一张表只建一次倒排**（`ReplaceUnitId -> 行`）：从前是按
+        `unit_id` 各扫一遍全表（3800 行），卡墙一次要问 395 个单位 ⇒ `build_armory_sheet`
+        从 12.5ms 涨到 101.7ms（实测，成本那条路径每个单位都要调它）。现在整表一遍
+        （实测 ~2ms），之后都是字典查；`invalidate` / `invalidate_for` 会把这张表丢掉。
         """
-        rows = self.t(_T_OPTIONS)
-        index = rows.index_of("ReplaceUnitId")
-
-        def build() -> tuple[Sequence[Any], ...]:
-            return tuple(row for row in rows.all() if _int(row[index]) == unit_id)
-
-        return rows.cache(("__variant__", unit_id), build)
+        index = self._variant_index
+        if index is None:
+            rows = self.t(_T_OPTIONS)
+            column = rows.index_of("ReplaceUnitId")
+            built: dict[int, list[Sequence[Any]]] = {}
+            for row in rows.all():
+                target = _int(row[column])
+                if target:
+                    built.setdefault(target, []).append(row)
+            index = {key: tuple(value) for key, value in built.items()}
+            self._variant_index = index
+        return index.get(unit_id, ())
 
     def default_option(self, modification_id: int) -> Sequence[Any] | None:
         """GetDefaultOptions（VA 0x18070C0F0）：
@@ -1609,62 +1625,108 @@ def base_cost(data: CardData, unit: Sequence[Any]) -> float:
 
 
 def card_cost(data: CardData, unit_id: int, selected: Mapping[int, int] | None = None) -> float:
-    """卡片头部的成本 = OriginalCost + Sum(已选选项 Cost)（ApplyCurrentMods ISIL 218-254）。
+    """卡片头部的成本 = **这一槽主人的价** ＋ Σ(卡上当前选项的 Cost)。
 
-    ❗ 2026-12-10 改"已选选项"的取数（用户截图：游戏里 BARS 火力支援写着 **100**，卡上写 75）：
-    从前这里读 `CardData.selected_options`，它只走**本单位自己的** `Modifications` 且用
-    `IsDefault ?? Order==0` —— 于是"槽的主人自己就是变体"时少算了那一条的加价
-    （`Units#612`：槽 `#714` 的 `IsDefault` 落在「标准配装」上，真正代表它的是
-    `#3029 火力支援` **+25**）。
-    现在与卡片**同一份当前项**（`current_option_rows(..., own_only=True)`）。
+    ❗ 2026-12-11 定稿（用户三个实测锚，前两版都各错一半）：
 
-    ❗ **只算本单位自己的槽**（`own_only=True`）：游戏侧 `ApplyMods` 是
-    `unit.CurrentOptions = unit.Modifications.SelectMany(m => m.Options)…`
-    （docs/研究-单位卡片公式.md §5），**借来的槽**（645 借 108 的 743）根本不在
-    `unit.Modifications` 里 —— 那些槽的选项不进成本（实测 42 条借来的选项 Cost≠0，
-    算进去会把 645 / Buk M3 之类多收钱）。
+    | 单位 | 结构 | 游戏/用户要的价 |
+    |---|---|---|
+    | `Units#612` BARS 火力支援 | 自己拥有槽 714 | **100** = 65（612）+ 35（火力支援） |
+    | `Units#613` BARS AA | 槽**借** 612 的 | **80** = 65（612）+ 15（AA） |
+    | `Units#623` FSB Snaipery 3 AMR | 槽**借** 137 的 | **120** = 100（137）+ 20（AMR） |
 
-    实测（54821）：612 = 75+25 = **100**（与游戏截图一致）、613 / 616 = 75+0 = 75；
-    只算自己的槽之后，全库变动 5 个单位（52085）。
+    为什么基价取**槽主人**而不是"本单位自己那一行"：数据里变体那一行的 `Cost`
+    **已经把相对加价并进去了**（实测 83 条借来的槽**全部**满足
+    `变体.Cost == 槽主人.Cost + 选项.Cost`，如 623：120 = 100+20），
+    所以在变体行上再加一次就是重复计费（用户看到 140 = 120+20 的那一次）。
+    而 `Units#613` 那台用户把两边的数都改过（65 / +15），槽主人 612 仍是 65 ⇒ 65+15=80。
+
+    ❗ 自己的槽 / 借来的槽都按"**槽主人 ＋ 该槽当前选项的价**"算；实测全库
+    **没有一个单位同时拥有自己的槽又借别人的槽**，也**没有借多个主人**的
+    （两张数据都是 0）—— 万一将来出现，这里退回"本单位自己那行的价 ＋ 选项价"。
+
+    ❗ 走 `current_option_pairs`（只算 Id，不建名字/效果）：这一条在**卡墙**上每个单位都要算
+    （395 张卡），借用 `option_groups` 会把 `build_armory_sheet` 从 12.5ms 拖到 114ms
+    （实测，2026-12-10）。两者口径由 `test_the_lightweight_option_ids_match_the_card_groups` 钉死。
     """
     unit = data.unit(unit_id)
     if unit is None:
         return 0.0
-    options = data.t(_T_OPTIONS)
-    return base_cost(data, unit) + sum(
-        float(options.i(option, "Cost"))
-        for option in current_option_rows(data, unit_id, selected, own_only=True)
-    )
+    mods = data.t(_T_MODIFICATIONS)
+    option_rows = data.t(_T_OPTIONS)
+    pairs = current_option_pairs(data, unit_id, selected)
+
+    owners = set()
+    total = 0.0
+    for modification_id, option_id in pairs:
+        modification = mods.by_id(modification_id)
+        if modification is not None:
+            owners.add(mods.i(modification, "UnitId"))
+        option = option_rows.by_id(option_id)
+        if option is not None:
+            total += float(option_rows.i(option, "Cost"))
+
+    base = base_cost(data, unit)
+    if len(owners) == 1:
+        owner = next(iter(owners))
+        owner_unit = data.unit(owner)
+        if owner_unit is not None:
+            base = base_cost(data, owner_unit)
+    return base + total
 
 
-def current_option_rows(
-    data: CardData,
-    unit_id: int,
-    selected: Mapping[int, int] | None = None,
-    *,
-    own_only: bool = False,
-) -> tuple[Sequence[Any], ...]:
-    """卡上**当前选中的选项行** —— 与 `card_option_groups` 完全同一份口径。
+def current_option_ids(
+    data: CardData, unit_id: int, selected: Mapping[int, int] | None = None
+) -> tuple[int, ...]:
+    """卡上**当前选中选项的行 Id**（`current_option_pairs` 的第二列）。"""
+    pairs = current_option_pairs(data, unit_id, selected)
+    return tuple(option_id for _modification_id, option_id in pairs)
 
-    比 `CardData.selected_options` 多两件事（2026-12-10）：
-    - **本单位是这一槽里某条选项换出来的单位**时，那条选项就是当前项（612 那一类）；
-    - **借来的槽**（645 那一类）默认也在这份里 —— `selected_options` 只看自己的 Modifications。
 
-    `selected` = 预览覆盖 `{modification_id: option_id}`，原样透传给 `option_groups`。
-    `own_only=True` 只留本单位自己的槽 —— **成本要用这一档**（游戏 `CurrentOptions`
-    只从 `unit.Modifications` 里取，见 `card_cost` 的说明）。
+def current_option_pairs(
+    data: CardData, unit_id: int, selected: Mapping[int, int] | None = None
+) -> tuple[tuple[int, int], ...]:
+    """卡上**当前选中选项**的 `(Modifications.Id, Options.Id)` —— 与 `option_groups` 同一份判据，
+    但**不建 label / 效果**（成本与其它热路径用）。
+
+    三档与 `option_groups` 一一对应：
+    1. 预览覆盖（`selected`）；
+    2. 「本单位是这一槽里某条选项换出来的单位」→ 那条（只有一条时）；
+    3. `IsDefault ?? Order==0`；
+    加上 `option_groups` 的第二条来源：**借来的槽**（`variant_options` 里本单位自己
+    没有那个槽的，按出现顺序追加）。
+
+    口径一致性由 `test_the_lightweight_option_ids_match_the_card_groups` 守着（全库逐个比）。
     """
-    rows = data.t(_T_OPTIONS)
-    out: list[Sequence[Any]] = []
-    for group in option_groups(data, unit_id, selected=selected):
-        if own_only and not group.is_own_slot:
+    mods = data.t(_T_MODIFICATIONS)
+    options = data.t(_T_OPTIONS)
+    variant = data.variant_options(unit_id)
+    producing: dict[int, list[Sequence[Any]]] = {}
+    for option in variant:
+        producing.setdefault(options.i(option, "ModificationId"), []).append(option)
+
+    out: list[tuple[int, int]] = []
+    covered: set[int] = set()
+    for modification in data.modifications_of(unit_id):
+        modification_id = mods.i(modification, "Id")
+        covered.add(modification_id)
+        picked: Sequence[Any] | None = None
+        if selected and modification_id in selected:
+            candidate = data.option(selected[modification_id])
+            if candidate is not None and options.i(candidate, "ModificationId") == modification_id:
+                picked = candidate
+        if picked is None:
+            candidates = producing.get(modification_id, [])
+            picked = candidates[0] if len(candidates) == 1 else None
+        if picked is None:
+            picked = data.default_option(modification_id)
+        if picked is not None:
+            out.append((modification_id, options.i(picked, "Id")))
+    for option in variant:
+        modification_id = options.i(option, "ModificationId")
+        if modification_id in covered:
             continue
-        option_id = group.selected_option_id
-        if not option_id:
-            continue
-        row = rows.by_id(option_id)
-        if row is not None:
-            out.append(row)
+        out.append((modification_id, options.i(option, "Id")))
     return tuple(out)
 
 

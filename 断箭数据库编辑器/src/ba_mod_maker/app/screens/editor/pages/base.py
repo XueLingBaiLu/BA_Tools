@@ -42,6 +42,7 @@ from ba_mod_maker.app.screens.editor.entries_panel import table_emoji, table_tit
 from ba_mod_maker.app.screens.editor.inline_editor import InlineEditor
 from ba_mod_maker.app.theme.tokens import TOKENS
 from ba_mod_maker.app.viewmodel.bench_detail import LOCALIZED_COLUMNS
+from ba_mod_maker.app.viewmodel.bench_turrets import common_quantity
 from ba_mod_maker.app.viewmodel.row_icon import RowMark, row_icon
 from ba_mod_maker.app.viewmodel.unit_card import CardData, new_member_values, squad_loadout
 from ba_mod_maker.app.widgets.detach import detach
@@ -427,6 +428,15 @@ class EditorContext:
             values["UIName"] = ""
             values["Order"] = len(self.row_ids(spec.table))
         values.update(dict(spec.extra))
+        if spec.key == "weapons" and int(second_id):
+            # 🔫 武器 × 弹种：携弹量**不写死 1**，而是「全库这把枪配这种弹最常用的那个数」
+            # （用户 2026-12-11：「自动为我选择最常用的弹药**以及弹药数量**，
+            # 如果实在没有才显示空」）。
+            # 口径只有一份（`viewmodel/bench_turrets.py::common_quantity`，炮塔那条 ＋ 加弹种
+            # 也走它）；库里一条这个组合都没有时取到 None -> 保持 extra 里的 1。
+            quantity = common_quantity(self.data, int(target_id), int(second_id))
+            if quantity is not None:
+                values["Quantity"] = quantity
         row_id = self.insert_row(spec.table, values)
         return spec.table, row_id
 
