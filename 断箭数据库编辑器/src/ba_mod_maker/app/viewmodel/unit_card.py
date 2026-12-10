@@ -1609,14 +1609,63 @@ def base_cost(data: CardData, unit: Sequence[Any]) -> float:
 
 
 def card_cost(data: CardData, unit_id: int, selected: Mapping[int, int] | None = None) -> float:
-    """卡片头部的成本 = OriginalCost + Sum(已选选项 Cost)（ApplyCurrentMods ISIL 218-254）。"""
+    """卡片头部的成本 = OriginalCost + Sum(已选选项 Cost)（ApplyCurrentMods ISIL 218-254）。
+
+    ❗ 2026-12-10 改"已选选项"的取数（用户截图：游戏里 BARS 火力支援写着 **100**，卡上写 75）：
+    从前这里读 `CardData.selected_options`，它只走**本单位自己的** `Modifications` 且用
+    `IsDefault ?? Order==0` —— 于是"槽的主人自己就是变体"时少算了那一条的加价
+    （`Units#612`：槽 `#714` 的 `IsDefault` 落在「标准配装」上，真正代表它的是
+    `#3029 火力支援` **+25**）。
+    现在与卡片**同一份当前项**（`current_option_rows(..., own_only=True)`）。
+
+    ❗ **只算本单位自己的槽**（`own_only=True`）：游戏侧 `ApplyMods` 是
+    `unit.CurrentOptions = unit.Modifications.SelectMany(m => m.Options)…`
+    （docs/研究-单位卡片公式.md §5），**借来的槽**（645 借 108 的 743）根本不在
+    `unit.Modifications` 里 —— 那些槽的选项不进成本（实测 42 条借来的选项 Cost≠0，
+    算进去会把 645 / Buk M3 之类多收钱）。
+
+    实测（54821）：612 = 75+25 = **100**（与游戏截图一致）、613 / 616 = 75+0 = 75；
+    只算自己的槽之后，全库变动 5 个单位（52085）。
+    """
     unit = data.unit(unit_id)
     if unit is None:
         return 0.0
     options = data.t(_T_OPTIONS)
     return base_cost(data, unit) + sum(
-        float(options.i(option, "Cost")) for option in data.selected_options(unit_id, selected)
+        float(options.i(option, "Cost"))
+        for option in current_option_rows(data, unit_id, selected, own_only=True)
     )
+
+
+def current_option_rows(
+    data: CardData,
+    unit_id: int,
+    selected: Mapping[int, int] | None = None,
+    *,
+    own_only: bool = False,
+) -> tuple[Sequence[Any], ...]:
+    """卡上**当前选中的选项行** —— 与 `card_option_groups` 完全同一份口径。
+
+    比 `CardData.selected_options` 多两件事（2026-12-10）：
+    - **本单位是这一槽里某条选项换出来的单位**时，那条选项就是当前项（612 那一类）；
+    - **借来的槽**（645 那一类）默认也在这份里 —— `selected_options` 只看自己的 Modifications。
+
+    `selected` = 预览覆盖 `{modification_id: option_id}`，原样透传给 `option_groups`。
+    `own_only=True` 只留本单位自己的槽 —— **成本要用这一档**（游戏 `CurrentOptions`
+    只从 `unit.Modifications` 里取，见 `card_cost` 的说明）。
+    """
+    rows = data.t(_T_OPTIONS)
+    out: list[Sequence[Any]] = []
+    for group in option_groups(data, unit_id, selected=selected):
+        if own_only and not group.is_own_slot:
+            continue
+        option_id = group.selected_option_id
+        if not option_id:
+            continue
+        row = rows.by_id(option_id)
+        if row is not None:
+            out.append(row)
+    return tuple(out)
 
 
 def unit_name(data: CardData, unit_id: int, selected: Mapping[int, int] | None = None) -> str:
@@ -3607,14 +3656,21 @@ def option_groups(
         mod.Options.FirstOrDefault(o => o.IsDefault)
             ?? mod.Options.FirstOrDefault(o => o.Order == 0)
 
-    `ReplaceUnitId` **不参与**选当前项。所以本单位的槽一律按它算；只有**借来的槽**
-    （本单位自己没有那一行，是"指向本单位的替换选项"把它带进来的）才拿"把本单位
-    换出来的那一项"当当前项 —— 那时它是"你是从哪来的"，不是"你选了哪个"。
+    `ReplaceUnitId` **不参与**"`IsDefault` 那一档"的判定，但**有一条更早的路**：
+    本单位如果是这一槽里某条选项换出来的单位（`ReplaceUnitId == 本单位`），那条选项就是
+    当前项（见 ① 那段注释与 2026-12-07 的 612 实例）—— 「你是从哪来的」压过"这一槽对
+    家族的缺省值"。借来的槽走的是同一个判断（下面第二条路）。
     """
     mods = data.t(_T_MODIFICATIONS)
     options = data.t(_T_OPTIONS)
 
     groups: list[OptionGroupRow] = []
+    #: 「把本单位换出来的那几条选项」按槽分组 —— **自己的槽**也要用它，见下面 ①。
+    #: 同一槽里指过来的选项**不止一条**时不猜（继续走 `IsDefault ?? Order==0`）——
+    #: 实测两张数据里每个变体单位都只有一条，这条守卫只是别让它将来悄悄变成"取第一条"。
+    producing: dict[int, list[Sequence[Any]]] = {}
+    for option in data.variant_options(unit_id):
+        producing.setdefault(options.i(option, "ModificationId"), []).append(option)
 
     for modification in data.modifications_of(unit_id):
         modification_id = mods.i(modification, "Id")
@@ -3623,6 +3679,19 @@ def option_groups(
             candidate = data.option(selected[modification_id])
             if candidate is not None and options.i(candidate, "ModificationId") == modification_id:
                 picked = candidate
+        if picked is None:
+            # ① **本单位就是这一槽里某条选项换出来的那个单位** -> 那条选项就是当前项。
+            #    实测 2026-12-07（用户截图，`Units#612` BARS FireSupport）：槽 `#714` 属于 612
+            #    自己，可 `IsDefault` 落在 `#3037 标准配装`（-> 616）上，而 612 这一行本身就是
+            #    `#3029 火力支援`（-> 612）—— 于是左卡写「标准配装」、中栏画的却是 612 自己的
+            #    （火力支援）编成。用户原话：
+            #    「左边显示的是标准配装，但中间实际显示的是火力支援配装，不一致」。
+            #    同族的 613 / 616 是**借来的槽**（下面第二条路），一直是对的；错的只有
+            #    "槽的主人自己不在那条链上"这一种。`IsDefault` 那一列仍然照旧供 ② 用，
+            #    并且写盘（`exclusive_selection_writes`）口径一个字没改。
+            #    同一槽里指过来的选项不止一条时不猜（退回 `IsDefault ?? Order==0`）。
+            candidates = producing.get(modification_id, [])
+            picked = candidates[0] if len(candidates) == 1 else None
         if picked is None:
             picked = data.default_option(modification_id)
         current_id = options.i(picked, "Id") if picked is not None else 0
